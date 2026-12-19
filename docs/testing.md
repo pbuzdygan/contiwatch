@@ -33,7 +33,7 @@ govulncheck -json ./... > /tmp/contiwatch-go-vulnerabilities.json
 python3 .github/scripts/check-go-vulnerabilities.py /tmp/contiwatch-go-vulnerabilities.json
 ```
 
-The vendor audit and dependency scanners require public network access. Omitting `--audit` verifies local vendor hashes only. govulncheck JSON mode exits successfully even with findings, so its review/gate script is required. Scanner/network errors fail the workflow. See [dependency and release maintenance](security.md#dependency-and-release-maintenance) for the exact dated SDK exceptions and host-daemon requirements.
+The vendor audit and dependency scanners require public network access. Omitting `--audit` verifies local vendor hashes only. govulncheck JSON mode exits successfully even with findings, so its review/gate script is required. Scanner/network errors fail the workflow. See [dependency and release maintenance](security.md#dependency-and-release-maintenance) for the SDK advisory status and host-daemon requirements.
 
 The [checks workflow](../.github/workflows/checks.yml) also runs `go test -race ./...` (requires a C compiler) and scans an isolated amd64 image's runtime OS packages before release publication. Local tests/builds do not establish that image scans, ARM runtime packages, real-agent deployments, or production TLS/firewall/volume settings passed verification.
 
