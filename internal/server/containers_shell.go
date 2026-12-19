@@ -14,8 +14,8 @@ import (
 	"contiwatch/internal/config"
 	"contiwatch/internal/dockerwatcher"
 
-	"github.com/docker/docker/api/types"
 	"github.com/gorilla/websocket"
+	"github.com/moby/moby/client"
 )
 
 const shellExecTimeout = 15 * time.Second
@@ -219,7 +219,7 @@ func (s *Server) handleRemoteContainerShell(w http.ResponseWriter, r *http.Reque
 	proxyWebSockets(clientConn, remoteConn)
 }
 
-func openShellExec(ctx context.Context, watcher *dockerwatcher.Watcher, containerID string) (string, types.HijackedResponse, error) {
+func openShellExec(ctx context.Context, watcher *dockerwatcher.Watcher, containerID string) (string, client.HijackedResponse, error) {
 	commands := [][]string{{"sh"}, {"/bin/sh"}, {"/bin/bash"}, {"/bin/ash"}}
 	var lastErr error
 	for _, cmd := range commands {
@@ -243,7 +243,7 @@ func openShellExec(ctx context.Context, watcher *dockerwatcher.Watcher, containe
 	if lastErr == nil {
 		lastErr = errors.New("shell unavailable")
 	}
-	return "", types.HijackedResponse{}, lastErr
+	return "", client.HijackedResponse{}, lastErr
 }
 
 func isShellNotFound(err error) bool {

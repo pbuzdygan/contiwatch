@@ -11,9 +11,11 @@
 - Build tooling: update the GitHub Actions for Go setup, Node.js setup, and Docker registry login.
 - Stack editor: update CodeMirror autocomplete, commands, lint, and view packages.
 
+- Docker: migrate to the maintained Moby SDK. Docker Engine API 1.40 is now the minimum. API negotiation remains automatic for supported hosts, including the Docker Engine 24.0 API level (1.43).
+
 ### Security
 
-- Build with Go 1.27.5, update `golang.org/x/net` to v0.65.0 and OpenTelemetry to v1.47.0, and use Alpine 3.25.1 for the runtime image.
+- Build with Go 1.27.5, update OpenTelemetry to v1.47.0, and use Alpine 3.25.1 for the runtime image. The Moby SDK migration removes the legacy dependency on `golang.org/x/net` from the application module requirements.
 - Server events: authenticate `/api/servers/stream` with the `X-Contiwatch-Pin-Session` header. Clients upgrading from `?pin_session=…` must send the header. The browser reconnects after network interruptions and closes the stream when the UI is locked.
 
 ### New features

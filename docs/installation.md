@@ -1,6 +1,6 @@
 # Installation and operation
 
-Contiwatch needs Docker Engine and access to its Docker socket. Docker Compose is required for the Compose installation below; source image builds also need Docker BuildKit. The published images support `linux/amd64`, `linux/arm/v7`, and `linux/arm64`.
+Contiwatch needs a Docker Engine with API 1.40 or newer and access to its Docker socket. This applies to every engine managed by a controller or agent. Run `docker version --format '{{.Server.APIVersion}}'` on each host to check the server API. Docker Engine 24.0 reports API 1.43. Leave `DOCKER_API_VERSION` unset for automatic negotiation, or use a version supported by both the client and the engine. Docker Compose is required for the Compose installation below; source image builds also need Docker BuildKit. The published images support `linux/amd64`, `linux/arm/v7`, and `linux/arm64`.
 
 ## Controller with Docker Compose
 
