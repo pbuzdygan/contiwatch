@@ -1,36 +1,44 @@
 package dockerwatcher
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
-
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/build"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/volume"
 )
 
-func TestApplyDockerDiskUsageSummarizesReclaimableStorage(t *testing.T) {
-	snapshot := DockerHealthSnapshot{}
-	applyDockerDiskUsage(&snapshot, types.DiskUsage{
-		LayersSize: 1000,
-		Images: []*image.Summary{
-			{Containers: 1, Size: 700, SharedSize: 100},
-			{Containers: 0, Size: 500, SharedSize: 100},
-		},
-		Containers: []*container.Summary{
-			{State: container.StateRunning, SizeRw: 100},
-			{State: container.StateExited, SizeRw: 200},
-		},
-		Volumes: []*volume.Volume{
-			{UsageData: &volume.UsageData{RefCount: 1, Size: 300}},
-			{UsageData: &volume.UsageData{RefCount: 0, Size: 400}},
-		},
-		BuildCache: []*build.CacheRecord{
-			{InUse: true, Size: 500},
-			{InUse: false, Size: 600},
-		},
-	})
+func TestDockerHealthSummarizesLegacyDiskUsage(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/_ping":
+			w.Header().Set("API-Version", "1.43")
+		case "/v1.43/info", "/v1.43/version":
+			_, _ = w.Write([]byte(`{}`))
+		case "/v1.43/containers/json":
+			_, _ = w.Write([]byte(`[]`))
+		case "/v1.43/system/df":
+			_, _ = w.Write([]byte(`{
+				"LayersSize": 1000,
+				"Images": [{"Containers":1,"Size":700,"SharedSize":100},{"Containers":0,"Size":500,"SharedSize":100}],
+				"Containers": [{"State":"running","SizeRw":100},{"State":"exited","SizeRw":200}],
+				"Volumes": [{"UsageData":{"RefCount":1,"Size":300}},{"UsageData":{"RefCount":0,"Size":400}}],
+				"BuildCache": [{"InUse":true,"Size":500},{"InUse":false,"Size":600}]
+			}`))
+		default:
+			t.Errorf("unexpected daemon request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer daemon.Close()
+	watcher, err := NewWithHost(daemon.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.Close()
+	snapshot, err := watcher.DockerHealth(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if snapshot.Images.SizeBytes != 1000 || snapshot.Images.ReclaimableBytes != 400 || snapshot.Images.Active != 1 {
 		t.Fatalf("unexpected images summary: %#v", snapshot.Images)

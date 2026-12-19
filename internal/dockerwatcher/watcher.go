@@ -7,24 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"contiwatch/internal/config"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/volume"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 const policyLabel = "contiwatch.policy"
@@ -189,23 +187,58 @@ type Watcher struct {
 }
 
 func New() (*Watcher, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	return newWatcher(client.FromEnv)
+}
+
+func NewWithHost(host string) (*Watcher, error) {
+	if strings.TrimSpace(host) == "" {
+		return newWatcher()
+	}
+	return newWatcher(client.WithHost(host))
+}
+
+func newWatcher(opts ...client.Opt) (*Watcher, error) {
+	// Moby falls back to a versioned request if lazy negotiation fails.
+	// Reject that request when the daemon has explicitly advertised an older API.
+	var unsupported atomic.Bool
+	opts = append(opts, client.WithHTTPResponseHook(func(response *http.Response) {
+		if response.StatusCode == http.StatusOK && strings.HasSuffix(response.Request.URL.Path, "/_ping") {
+			unsupported.Store(isBelowMinimumDockerAPI(response.Header.Get("API-Version")))
+		}
+	}), client.WithHTTPRequestHook(func(request *http.Request) error {
+		if unsupported.Load() && !strings.HasSuffix(request.URL.Path, "/_ping") {
+			return fmt.Errorf("daemon API is unsupported: the minimum supported API version is %s", client.MinAPIVersion)
+		}
+		return nil
+	}))
+	cli, err := client.New(opts...)
 	if err != nil {
 		return nil, err
+	}
+	// An explicit override bypasses negotiation in the SDK.
+	if version := cli.ClientVersion(); isBelowMinimumDockerAPI(version) {
+		_ = cli.Close()
+		return nil, fmt.Errorf("DOCKER_API_VERSION %s is unsupported; minimum Docker API version is %s", version, client.MinAPIVersion)
 	}
 	return &Watcher{client: cli}, nil
 }
 
-func NewWithHost(host string) (*Watcher, error) {
-	opts := []client.Opt{client.WithAPIVersionNegotiation()}
-	if strings.TrimSpace(host) != "" {
-		opts = append(opts, client.WithHost(host))
-	}
-	cli, err := client.NewClientWithOpts(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return &Watcher{client: cli}, nil
+func isBelowMinimumDockerAPI(version string) bool {
+	major, minor, _ := strings.Cut(strings.TrimPrefix(version, "v"), ".")
+	minorNumber, err := strconv.Atoi(minor)
+	_, minimumMinor, _ := strings.Cut(client.MinAPIVersion, ".")
+	minimumMinorNumber, _ := strconv.Atoi(minimumMinor)
+	return err == nil && major == "1" && minorNumber < minimumMinorNumber
+}
+
+func (w *Watcher) listContainers(ctx context.Context) ([]container.Summary, error) {
+	result, err := w.client.ContainerList(ctx, client.ContainerListOptions{All: true})
+	return result.Items, err
+}
+
+func (w *Watcher) inspectContainer(ctx context.Context, id string) (container.InspectResponse, error) {
+	result, err := w.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	return result.Container, err
 }
 
 func (w *Watcher) Close() error {
@@ -221,7 +254,7 @@ func (w *Watcher) ScanNoUpdate(ctx context.Context, cfg config.Config) (ScanResu
 }
 
 func (w *Watcher) scan(ctx context.Context, cfg config.Config, scanOnly bool) (ScanResult, error) {
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return ScanResult{}, err
 	}
@@ -249,7 +282,7 @@ func (w *Watcher) scan(ctx context.Context, cfg config.Config, scanOnly bool) (S
 }
 
 func (w *Watcher) Containers(ctx context.Context) ([]ContainerInfo, error) {
-	items, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	items, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +380,7 @@ func (w *Watcher) ContainerResources(ctx context.Context, ids []string) ([]Conta
 }
 
 func (w *Watcher) containerResource(ctx context.Context, id string) (ContainerResource, error) {
-	inspect, err := w.client.ContainerInspect(ctx, id)
+	inspect, err := w.inspectContainer(ctx, id)
 	if err != nil {
 		return ContainerResource{}, err
 	}
@@ -374,7 +407,7 @@ func (w *Watcher) containerResource(ctx context.Context, id string) (ContainerRe
 	ports := extractContainerPorts(inspect.NetworkSettings)
 	stats := container.StatsResponse{}
 	if running {
-		raw, err := w.client.ContainerStats(ctx, id, false)
+		raw, err := w.client.ContainerStats(ctx, id, client.ContainerStatsOptions{IncludePreviousSample: true})
 		if err != nil {
 			return ContainerResource{}, err
 		}
@@ -405,7 +438,7 @@ func (w *Watcher) containerResource(ctx context.Context, id string) (ContainerRe
 
 func (w *Watcher) containerInfo(ctx context.Context, item container.Summary) (ContainerInfo, error) {
 	name := strings.TrimPrefix(firstOrEmpty(item.Names), "/")
-	inspect, err := w.client.ContainerInspect(ctx, item.ID)
+	inspect, err := w.inspectContainer(ctx, item.ID)
 	if err != nil {
 		return ContainerInfo{}, err
 	}
@@ -443,10 +476,10 @@ func extractContainerIPs(settings *container.NetworkSettings) []ContainerIP {
 	}
 	ips := make([]ContainerIP, 0, len(settings.Networks))
 	for name, network := range settings.Networks {
-		if network == nil || network.IPAddress == "" {
+		if network == nil || !network.IPAddress.IsValid() {
 			continue
 		}
-		ips = append(ips, ContainerIP{Network: name, IP: network.IPAddress})
+		ips = append(ips, ContainerIP{Network: name, IP: network.IPAddress.String()})
 	}
 	sort.Slice(ips, func(i, j int) bool {
 		return ips[i].Network < ips[j].Network
@@ -460,8 +493,8 @@ func extractContainerPorts(settings *container.NetworkSettings) []ContainerPortB
 	}
 	ports := make([]ContainerPortBinding, 0, len(settings.Ports))
 	for port, bindings := range settings.Ports {
-		containerPort := port.Int()
-		proto := port.Proto()
+		containerPort := int(port.Num())
+		proto := string(port.Proto())
 		if len(bindings) == 0 {
 			ports = append(ports, ContainerPortBinding{
 				Proto:         proto,
@@ -472,7 +505,7 @@ func extractContainerPorts(settings *container.NetworkSettings) []ContainerPortB
 			continue
 		}
 		for _, binding := range bindings {
-			if strings.Contains(binding.HostIP, ":") {
+			if binding.HostIP.Is6() {
 				continue
 			}
 			hostPort := 0
@@ -484,7 +517,7 @@ func extractContainerPorts(settings *container.NetworkSettings) []ContainerPortB
 			ports = append(ports, ContainerPortBinding{
 				Proto:         proto,
 				ContainerPort: containerPort,
-				HostIP:        binding.HostIP,
+				HostIP:        networkAddressText(binding.HostIP),
 				HostPort:      hostPort,
 			})
 		}
@@ -548,7 +581,7 @@ func normalizeContainerState(state *container.State) string {
 		return "dead"
 	}
 	if state.Status != "" {
-		return state.Status
+		return string(state.Status)
 	}
 	return "unknown"
 }
@@ -601,7 +634,7 @@ func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg
 		LastChecked: time.Now(),
 	}
 
-	inspect, err := w.client.ContainerInspect(ctx, item.ID)
+	inspect, err := w.inspectContainer(ctx, item.ID)
 	if err != nil {
 		status.Error = err.Error()
 		return status
@@ -681,11 +714,11 @@ func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg
 			return status
 		}
 		if newContainerID != "" && status.NewImageID != "" {
-			if newInspect, err := w.client.ContainerInspect(ctx, newContainerID); err == nil {
+			if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil {
 				if newInspect.Image != "" && newInspect.Image != status.NewImageID {
 					// Retry once using the resolved image ID to avoid tag-resolution edge cases.
 					if retryID, retryErr := w.recreateContainer(ctx, newInspect, status.NewImageID, wasRunning); retryErr == nil {
-						if retryInspect, err := w.client.ContainerInspect(ctx, retryID); err == nil && retryInspect.Image == status.NewImageID {
+						if retryInspect, err := w.inspectContainer(ctx, retryID); err == nil && retryInspect.Image == status.NewImageID {
 							newContainerID = retryID
 						} else if retryErr == nil {
 							status.Error = fmt.Sprintf("update applied unexpected image: expected %s got %s", status.NewImageID, retryInspect.Image)
@@ -705,13 +738,11 @@ func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg
 }
 
 func (w *Watcher) pullImage(ctx context.Context, imageRef string) error {
-	reader, err := w.client.ImagePull(ctx, imageRef, image.PullOptions{})
+	reader, err := w.client.ImagePull(ctx, imageRef, client.ImagePullOptions{})
 	if err != nil {
 		return err
 	}
-	defer reader.Close()
-	_, _ = io.Copy(io.Discard, reader)
-	return nil
+	return reader.Wait(ctx)
 }
 
 func (w *Watcher) PullImage(ctx context.Context, repository, tag string) error {
@@ -727,11 +758,11 @@ func (w *Watcher) PullImage(ctx context.Context, repository, tag string) error {
 }
 
 func (w *Watcher) ListImages(ctx context.Context) ([]ImageInfo, error) {
-	images, err := w.client.ImageList(ctx, image.ListOptions{All: true})
+	images, err := w.client.ImageList(ctx, client.ImageListOptions{All: true})
 	if err != nil {
 		return nil, err
 	}
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +774,7 @@ func (w *Watcher) ListImages(ctx context.Context) ([]ImageInfo, error) {
 		usage[container.ImageID] += 1
 	}
 	result := make([]ImageInfo, 0)
-	for _, image := range images {
+	for _, image := range images.Items {
 		createdAt := time.Unix(image.Created, 0).Format(time.RFC3339)
 		containersCount := usage[image.ID]
 		if len(image.RepoTags) == 0 {
@@ -780,37 +811,37 @@ func (w *Watcher) RemoveImage(ctx context.Context, imageID string) error {
 	if imageID == "" {
 		return errors.New("image id is required")
 	}
-	_, err := w.client.ImageRemove(ctx, imageID, image.RemoveOptions{Force: false, PruneChildren: false})
+	_, err := w.client.ImageRemove(ctx, imageID, client.ImageRemoveOptions{Force: false, PruneChildren: false})
 	return err
 }
 
 func (w *Watcher) PruneImages(ctx context.Context, mode string) (int, uint64, error) {
-	args := filters.NewArgs()
+	args := client.Filters{}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "dangling":
-		args.Add("dangling", "true")
+		args = args.Add("dangling", "true")
 	case "unused":
-		args.Add("dangling", "false")
+		args = args.Add("dangling", "false")
 	default:
 		return 0, 0, errors.New("invalid prune mode")
 	}
-	report, err := w.client.ImagesPrune(ctx, args)
+	report, err := w.client.ImagePrune(ctx, client.ImagePruneOptions{Filters: args})
 	if err != nil {
 		return 0, 0, err
 	}
 	deleted := 0
-	if report.ImagesDeleted != nil {
-		deleted = len(report.ImagesDeleted)
+	if report.Report.ImagesDeleted != nil {
+		deleted = len(report.Report.ImagesDeleted)
 	}
-	return deleted, report.SpaceReclaimed, nil
+	return deleted, report.Report.SpaceReclaimed, nil
 }
 
 func (w *Watcher) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
-	volumesResp, err := w.client.VolumeList(ctx, volume.ListOptions{})
+	volumesResp, err := w.client.VolumeList(ctx, client.VolumeListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -844,9 +875,9 @@ func (w *Watcher) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
 			}
 		}
 	}
-	result := make([]VolumeInfo, 0, len(volumesResp.Volumes))
-	for _, volumeItem := range volumesResp.Volumes {
-		if volumeItem == nil {
+	result := make([]VolumeInfo, 0, len(volumesResp.Items))
+	for _, volumeItem := range volumesResp.Items {
+		if volumeItem.Name == "" {
 			continue
 		}
 		stack := ""
@@ -884,7 +915,7 @@ func (w *Watcher) VolumeUsage(ctx context.Context, volumeName string) ([]VolumeU
 	if volumeName == "" {
 		return nil, errors.New("volume name is required")
 	}
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -930,23 +961,24 @@ func (w *Watcher) RemoveVolume(ctx context.Context, name string) error {
 	if name == "" {
 		return errors.New("volume name is required")
 	}
-	return w.client.VolumeRemove(ctx, name, false)
+	_, err := w.client.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
+	return err
 }
 
 func (w *Watcher) PruneVolumes(ctx context.Context) ([]string, uint64, error) {
-	report, err := w.client.VolumesPrune(ctx, filters.NewArgs())
+	report, err := w.client.VolumePrune(ctx, client.VolumePruneOptions{})
 	if err != nil {
 		return nil, 0, err
 	}
-	return report.VolumesDeleted, report.SpaceReclaimed, nil
+	return report.Report.VolumesDeleted, report.Report.SpaceReclaimed, nil
 }
 
 func (w *Watcher) ListNetworks(ctx context.Context) ([]NetworkInfo, error) {
-	networks, err := w.client.NetworkList(ctx, network.ListOptions{})
+	networks, err := w.client.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -962,8 +994,8 @@ func (w *Watcher) ListNetworks(ctx context.Context) ([]NetworkInfo, error) {
 			counts[name] += 1
 		}
 	}
-	result := make([]NetworkInfo, 0, len(networks))
-	for _, netItem := range networks {
+	result := make([]NetworkInfo, 0, len(networks.Items))
+	for _, netItem := range networks.Items {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
@@ -996,28 +1028,26 @@ func (w *Watcher) NetworkDetails(ctx context.Context, networkID string) (Network
 	if networkID == "" {
 		return NetworkDetails{}, errors.New("network id is required")
 	}
-	inspect, err := w.client.NetworkInspect(ctx, networkID, network.InspectOptions{})
+	networkResult, err := w.client.NetworkInspect(ctx, networkID, client.NetworkInspectOptions{})
 	if err != nil {
 		return NetworkDetails{}, err
 	}
+	inspect := networkResult.Network
 	subnets := make([]NetworkSubnet, 0)
 	for _, cfg := range inspect.IPAM.Config {
 		subnets = append(subnets, NetworkSubnet{
-			Subnet:  normalizeSubnetValue(cfg.Subnet),
-			Gateway: normalizeSubnetValue(cfg.Gateway),
+			Subnet:  networkAddressText(cfg.Subnet),
+			Gateway: networkAddressText(cfg.Gateway),
 		})
 	}
 	containers := make([]NetworkContainer, 0)
 	for id, endpoint := range inspect.Containers {
-		ip := normalizeSubnetValue(endpoint.IPv4Address)
-		if ip != "" && strings.Contains(ip, "/") {
-			ip = strings.Split(ip, "/")[0]
-		}
+		ip := networkAddressText(endpoint.IPv4Address.Addr())
 		containers = append(containers, NetworkContainer{
 			ID:   id,
 			Name: endpoint.Name,
 			IP:   ip,
-			MAC:  normalizeSubnetValue(endpoint.MacAddress),
+			MAC:  endpoint.MacAddress.String(),
 		})
 	}
 	sort.Slice(containers, func(i, j int) bool {
@@ -1040,15 +1070,16 @@ func (w *Watcher) NetworkUsage(ctx context.Context, networkID string) ([]Network
 	if networkID == "" {
 		return nil, errors.New("network id is required")
 	}
-	inspect, err := w.client.NetworkInspect(ctx, networkID, network.InspectOptions{})
+	networkResult, err := w.client.NetworkInspect(ctx, networkID, client.NetworkInspectOptions{})
 	if err != nil {
 		return nil, err
 	}
+	inspect := networkResult.Network
 	name := inspect.Name
 	if name == "" {
 		return []NetworkUsedBy{}, nil
 	}
-	containers, err := w.client.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1092,15 +1123,16 @@ func (w *Watcher) RemoveNetwork(ctx context.Context, networkID string) error {
 	if networkID == "" {
 		return errors.New("network id is required")
 	}
-	return w.client.NetworkRemove(ctx, networkID)
+	_, err := w.client.NetworkRemove(ctx, networkID, client.NetworkRemoveOptions{})
+	return err
 }
 
 func (w *Watcher) PruneNetworks(ctx context.Context) ([]string, error) {
-	report, err := w.client.NetworksPrune(ctx, filters.NewArgs())
+	report, err := w.client.NetworkPrune(ctx, client.NetworkPruneOptions{})
 	if err != nil {
 		return nil, err
 	}
-	return report.NetworksDeleted, nil
+	return report.Report.NetworksDeleted, nil
 }
 
 func (w *Watcher) ConnectNetwork(ctx context.Context, networkID, containerID string) error {
@@ -1109,7 +1141,8 @@ func (w *Watcher) ConnectNetwork(ctx context.Context, networkID, containerID str
 	if networkID == "" || containerID == "" {
 		return errors.New("network id and container id are required")
 	}
-	return w.client.NetworkConnect(ctx, networkID, containerID, nil)
+	_, err := w.client.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: containerID})
+	return err
 }
 
 func (w *Watcher) DisconnectNetwork(ctx context.Context, networkID, containerID string) error {
@@ -1118,7 +1151,8 @@ func (w *Watcher) DisconnectNetwork(ctx context.Context, networkID, containerID 
 	if networkID == "" || containerID == "" {
 		return errors.New("network id and container id are required")
 	}
-	return w.client.NetworkDisconnect(ctx, networkID, containerID, false)
+	_, err := w.client.NetworkDisconnect(ctx, networkID, client.NetworkDisconnectOptions{Container: containerID})
+	return err
 }
 
 func summarizeNetworkIPAM(configs []network.IPAMConfig) (string, string) {
@@ -1128,8 +1162,8 @@ func summarizeNetworkIPAM(configs []network.IPAMConfig) (string, string) {
 	if len(configs) > 1 {
 		return "Multiple", "Multiple"
 	}
-	subnet := normalizeSubnetValue(configs[0].Subnet)
-	gateway := normalizeSubnetValue(configs[0].Gateway)
+	subnet := networkAddressText(configs[0].Subnet)
+	gateway := networkAddressText(configs[0].Gateway)
 	if subnet == "" {
 		subnet = "—"
 	}
@@ -1139,8 +1173,14 @@ func summarizeNetworkIPAM(configs []network.IPAMConfig) (string, string) {
 	return subnet, gateway
 }
 
-func normalizeSubnetValue(value string) string {
-	return strings.TrimSpace(value)
+func networkAddressText(address interface {
+	IsValid() bool
+	String() string
+}) string {
+	if !address.IsValid() {
+		return ""
+	}
+	return address.String()
 }
 
 func isSystemNetwork(name string) bool {
@@ -1153,7 +1193,7 @@ func isSystemNetwork(name string) bool {
 }
 
 func (w *Watcher) remoteImageDigest(ctx context.Context, imageRef string) (string, error) {
-	inspect, err := w.client.DistributionInspect(ctx, imageRef, "")
+	inspect, err := w.client.DistributionInspect(ctx, imageRef, client.DistributionInspectOptions{})
 	if err != nil {
 		return "", err
 	}
@@ -1162,7 +1202,7 @@ func (w *Watcher) remoteImageDigest(ctx context.Context, imageRef string) (strin
 }
 
 func (w *Watcher) localImageDigest(ctx context.Context, imageID, imageRef string) string {
-	inspect, _, err := w.client.ImageInspectWithRaw(ctx, imageID)
+	inspect, err := w.client.ImageInspect(ctx, imageID)
 	if err != nil {
 		return ""
 	}
@@ -1249,21 +1289,21 @@ func (w *Watcher) recreateContainer(ctx context.Context, inspect container.Inspe
 	}
 
 	if startAfter {
-		if err := w.client.ContainerStop(ctx, inspect.ID, container.StopOptions{}); err != nil {
+		if _, err := w.client.ContainerStop(ctx, inspect.ID, client.ContainerStopOptions{}); err != nil {
 			return "", fmt.Errorf("stop: %w", err)
 		}
 	}
-	if err := w.client.ContainerRemove(ctx, inspect.ID, container.RemoveOptions{Force: true}); err != nil {
+	if _, err := w.client.ContainerRemove(ctx, inspect.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 		return "", fmt.Errorf("remove: %w", err)
 	}
 
-	created, err := w.client.ContainerCreate(ctx, config, hostConfig, networking, nil, name)
+	created, err := w.client.ContainerCreate(ctx, client.ContainerCreateOptions{Config: config, HostConfig: hostConfig, NetworkingConfig: networking, Name: name})
 	if err != nil {
 		return "", fmt.Errorf("create: %w", err)
 	}
 
 	if startAfter {
-		if err := w.client.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+		if _, err := w.client.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 			return "", fmt.Errorf("start: %w", err)
 		}
 	}
@@ -1287,61 +1327,68 @@ func (w *Watcher) UpdateContainerForceStart(ctx context.Context, containerID str
 }
 
 func (w *Watcher) StartContainer(ctx context.Context, containerID string) error {
-	return w.client.ContainerStart(ctx, strings.TrimSpace(containerID), container.StartOptions{})
+	_, err := w.client.ContainerStart(ctx, strings.TrimSpace(containerID), client.ContainerStartOptions{})
+	return err
 }
 
 func (w *Watcher) RemoveContainer(ctx context.Context, containerID string) error {
-	return w.client.ContainerRemove(ctx, strings.TrimSpace(containerID), container.RemoveOptions{
+	_, err := w.client.ContainerRemove(ctx, strings.TrimSpace(containerID), client.ContainerRemoveOptions{
 		Force:         false,
 		RemoveVolumes: false,
 	})
+	return err
 }
 
 func (w *Watcher) StopContainer(ctx context.Context, containerID string, timeoutSec int) error {
 	timeout := timeoutSec
-	return w.client.ContainerStop(ctx, strings.TrimSpace(containerID), container.StopOptions{Timeout: &timeout})
+	_, err := w.client.ContainerStop(ctx, strings.TrimSpace(containerID), client.ContainerStopOptions{Timeout: &timeout})
+	return err
 }
 
 func (w *Watcher) RestartContainer(ctx context.Context, containerID string, timeoutSec int) error {
 	timeout := timeoutSec
-	return w.client.ContainerRestart(ctx, strings.TrimSpace(containerID), container.StopOptions{Timeout: &timeout})
+	_, err := w.client.ContainerRestart(ctx, strings.TrimSpace(containerID), client.ContainerRestartOptions{Timeout: &timeout})
+	return err
 }
 
 func (w *Watcher) PauseContainer(ctx context.Context, containerID string) error {
-	return w.client.ContainerPause(ctx, strings.TrimSpace(containerID))
+	_, err := w.client.ContainerPause(ctx, strings.TrimSpace(containerID), client.ContainerPauseOptions{})
+	return err
 }
 
 func (w *Watcher) UnpauseContainer(ctx context.Context, containerID string) error {
-	return w.client.ContainerUnpause(ctx, strings.TrimSpace(containerID))
+	_, err := w.client.ContainerUnpause(ctx, strings.TrimSpace(containerID), client.ContainerUnpauseOptions{})
+	return err
 }
 
 func (w *Watcher) KillContainer(ctx context.Context, containerID string) error {
-	return w.client.ContainerKill(ctx, strings.TrimSpace(containerID), "SIGKILL")
+	_, err := w.client.ContainerKill(ctx, strings.TrimSpace(containerID), client.ContainerKillOptions{Signal: "SIGKILL"})
+	return err
 }
 
-func (w *Watcher) ExecShell(ctx context.Context, containerID string, cmd []string) (string, types.HijackedResponse, error) {
+func (w *Watcher) ExecShell(ctx context.Context, containerID string, cmd []string) (string, client.HijackedResponse, error) {
 	containerID = strings.TrimSpace(containerID)
 	if containerID == "" {
-		return "", types.HijackedResponse{}, errors.New("container id is required")
+		return "", client.HijackedResponse{}, errors.New("container id is required")
 	}
 	if len(cmd) == 0 {
 		cmd = []string{"/bin/sh"}
 	}
-	execResp, err := w.client.ContainerExecCreate(ctx, containerID, container.ExecOptions{
-		Tty:          true,
+	execResp, err := w.client.ExecCreate(ctx, containerID, client.ExecCreateOptions{
+		TTY:          true,
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
 		Cmd:          cmd,
 	})
 	if err != nil {
-		return "", types.HijackedResponse{}, err
+		return "", client.HijackedResponse{}, err
 	}
-	attach, err := w.client.ContainerExecAttach(ctx, execResp.ID, container.ExecAttachOptions{Tty: true})
+	attach, err := w.client.ExecAttach(ctx, execResp.ID, client.ExecAttachOptions{TTY: true})
 	if err != nil {
-		return "", types.HijackedResponse{}, err
+		return "", client.HijackedResponse{}, err
 	}
-	return execResp.ID, attach, nil
+	return execResp.ID, attach.HijackedResponse, nil
 }
 
 func (w *Watcher) ResizeExec(ctx context.Context, execID string, cols, rows uint) error {
@@ -1349,26 +1396,27 @@ func (w *Watcher) ResizeExec(ctx context.Context, execID string, cols, rows uint
 	if execID == "" {
 		return errors.New("exec id is required")
 	}
-	return w.client.ContainerExecResize(ctx, execID, container.ResizeOptions{
+	_, err := w.client.ExecResize(ctx, execID, client.ExecResizeOptions{
 		Height: rows,
 		Width:  cols,
 	})
+	return err
 }
 
-func (w *Watcher) InspectExec(ctx context.Context, execID string) (container.ExecInspect, error) {
+func (w *Watcher) InspectExec(ctx context.Context, execID string) (client.ExecInspectResult, error) {
 	execID = strings.TrimSpace(execID)
 	if execID == "" {
-		return container.ExecInspect{}, errors.New("exec id is required")
+		return client.ExecInspectResult{}, errors.New("exec id is required")
 	}
-	return w.client.ContainerExecInspect(ctx, execID)
+	return w.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 }
 
-func (w *Watcher) ContainerLogs(ctx context.Context, containerID string, opts container.LogsOptions) (io.ReadCloser, bool, error) {
+func (w *Watcher) ContainerLogs(ctx context.Context, containerID string, opts client.ContainerLogsOptions) (io.ReadCloser, bool, error) {
 	containerID = strings.TrimSpace(containerID)
 	if containerID == "" {
 		return nil, false, errors.New("container id is required")
 	}
-	inspect, err := w.client.ContainerInspect(ctx, containerID)
+	inspect, err := w.inspectContainer(ctx, containerID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1389,7 +1437,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		return UpdateResult{}, errors.New("container id is required")
 	}
 
-	inspect, err := w.client.ContainerInspect(ctx, containerID)
+	inspect, err := w.inspectContainer(ctx, containerID)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -1434,7 +1482,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		return UpdateResult{}, err
 	}
 
-	newImage, _, err := w.client.ImageInspectWithRaw(ctx, imageRef)
+	newImage, err := w.client.ImageInspect(ctx, imageRef)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -1481,7 +1529,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 
 	appliedImageID := ""
 	if newContainerID != "" {
-		if newInspect, err := w.client.ContainerInspect(ctx, newContainerID); err == nil {
+		if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil {
 			appliedImageID = newInspect.Image
 			if newImageID != "" && appliedImageID != "" && appliedImageID != newImageID {
 				// Retry once using the resolved image ID to avoid tag-resolution edge cases.
@@ -1489,7 +1537,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 				if retryErr != nil {
 					return UpdateResult{}, fmt.Errorf("updated unexpected image (expected %s got %s); retry failed: %w", newImageID, appliedImageID, retryErr)
 				}
-				retryInspect, err := w.client.ContainerInspect(ctx, retryID)
+				retryInspect, err := w.inspectContainer(ctx, retryID)
 				if err != nil {
 					return UpdateResult{}, fmt.Errorf("updated unexpected image (expected %s got %s); retry inspect failed: %w", newImageID, appliedImageID, err)
 				}
@@ -1508,7 +1556,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 	}
 
 	if newContainerID != "" {
-		if newInspect, err := w.client.ContainerInspect(ctx, newContainerID); err == nil && newInspect.State != nil {
+		if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil && newInspect.State != nil {
 			if newInspect.State.Running {
 				currentState = "online"
 			} else {
@@ -1543,17 +1591,17 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 }
 
 func (w *Watcher) pruneDanglingImages(ctx context.Context) (int, uint64, error) {
-	args := filters.NewArgs()
-	args.Add("dangling", "true")
-	report, err := w.client.ImagesPrune(ctx, args)
+	args := client.Filters{}
+	args = args.Add("dangling", "true")
+	report, err := w.client.ImagePrune(ctx, client.ImagePruneOptions{Filters: args})
 	if err != nil {
 		return 0, 0, err
 	}
 	deleted := 0
-	if report.ImagesDeleted != nil {
-		deleted = len(report.ImagesDeleted)
+	if report.Report.ImagesDeleted != nil {
+		deleted = len(report.Report.ImagesDeleted)
 	}
-	return deleted, report.SpaceReclaimed, nil
+	return deleted, report.Report.SpaceReclaimed, nil
 }
 
 func IsSelfContainer(containerID string) bool {
@@ -1630,7 +1678,7 @@ func (w *Watcher) TriggerSelfUpdateWithLogs(ctx context.Context, containerID str
 }
 
 func (w *Watcher) triggerSelfUpdate(ctx context.Context, containerID string, logFn func(level, message string)) error {
-	inspect, err := w.client.ContainerInspect(ctx, containerID)
+	inspect, err := w.inspectContainer(ctx, containerID)
 	if err != nil {
 		return err
 	}
@@ -1674,11 +1722,11 @@ func (w *Watcher) triggerSelfUpdate(ctx context.Context, containerID string, log
 		Binds:      binds,
 	}
 
-	created, err := w.client.ContainerCreate(ctx, helperConfig, helperHost, nil, nil, helperName)
+	created, err := w.client.ContainerCreate(ctx, client.ContainerCreateOptions{Config: helperConfig, HostConfig: helperHost, Name: helperName})
 	if err != nil {
 		return err
 	}
-	if err := w.client.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+	if _, err := w.client.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		return err
 	}
 	if logFn != nil {
@@ -1721,7 +1769,7 @@ func (w *logLineWriter) Flush() {
 func (w *Watcher) streamContainerLogs(containerID string, logFn func(level, message string)) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	reader, err := w.client.ContainerLogs(ctx, containerID, container.LogsOptions{
+	reader, err := w.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     true,

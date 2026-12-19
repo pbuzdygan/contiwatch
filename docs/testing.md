@@ -20,7 +20,7 @@ go build -mod=readonly -o /tmp/contiwatch-doc-check ./cmd/contiwatch
 
 The existing suites cover config permissions, PIN sessions and lockouts, trusted proxies, WebSocket tickets, release selection/version comparison, update summaries and self-detection, stack environments and background jobs, Docker storage summaries, and resource caching. HTTP integration tests use local `httptest` servers; Compose tests use temporary executable fixtures.
 
-Security/compatibility regressions also cover GET/PUT token redaction without credential mutation, bearer-authenticated controller/agent scans and updates, policy synchronization, all four stack actions, remote Shell proxying, Docker API 1.39 negotiation, logout/revocation for WebSockets and legacy SSE, stream limits, Unicode log chunking, bounded Compose diagnostics, environment preservation, and stack-file symlink confinement. They never connect to a real Docker daemon.
+Security/compatibility regressions also cover GET/PUT token redaction without credential mutation, bearer-authenticated controller/agent scans and updates, policy synchronization, all four stack actions, remote Shell proxying, Docker API negotiation at 1.40, 1.43, and 1.55, rejection of API 1.39, logout/revocation for WebSockets and header-authenticated SSE, rejection of query-based PIN sessions, stream limits, Unicode log chunking, bounded Compose diagnostics, environment preservation, and stack-file symlink confinement. They never connect to a real Docker daemon.
 
 ## Security gates
 

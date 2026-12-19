@@ -560,20 +560,6 @@ function storePinSessionToken(token) {
   }
 }
 
-function withPinSessionURL(url) {
-  const token = getPinSessionToken();
-  if (!token || typeof url !== "string" || !url.startsWith("/")) {
-    return url;
-  }
-  try {
-    const parsed = new URL(url, window.location.origin);
-    parsed.searchParams.set("pin_session", token);
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return url;
-  }
-}
-
 function withPinSessionOptions(options = {}) {
   const token = getPinSessionToken();
   const next = { ...options };
@@ -631,11 +617,7 @@ function setPinGuardState(enabled, unlocked) {
     closeContainersShellSession("pin guard lock");
     closeContainersLogsSession("pin guard lock", { silent: true });
     if (serverStream) {
-      try {
-        serverStream.close();
-      } catch {
-        // ignore
-      }
+      serverStream.abort();
       serverStream = null;
     }
     window.setTimeout(() => {
@@ -8270,55 +8252,112 @@ function upsertStatusResult(next) {
 }
 
 function initServerStream() {
-  if (serverStream || typeof window.EventSource === "undefined") return;
-  serverStream = new EventSource(withPinSessionURL("/api/servers/stream"));
-  serverStream.addEventListener("server_info_snapshot", (event) => {
-    try {
-      const list = JSON.parse(event.data);
-      mergeServerInfoSnapshot(list);
-      renderServers(cachedLocals, cachedRemotes);
-      if (currentView === "status") {
-        renderStatus(lastStatusResults.length > 0 ? lastStatusResults : buildStatusPlaceholders());
+  if (serverStream || (pinGuardEnabled && !pinGuardUnlocked)) return;
+  const controller = new AbortController();
+  serverStream = controller;
+  void readServerStream(controller);
+}
+
+async function readServerStream(controller) {
+  try {
+    const response = await fetchWithPinSession("/api/servers/stream", { signal: controller.signal });
+    if (serverStream !== controller) return;
+    if (response.status === 401) {
+      const payload = await response.json().catch(() => null);
+      if (serverStream === controller && payload?.error === "pin_required") {
+        activatePinGuardLock("Session locked. Enter PIN.");
       }
-    } catch {
       return;
     }
-  });
-  serverStream.addEventListener("server_info", (event) => {
+    if (!response.ok || !response.body ||
+        !response.headers.get("Content-Type")?.startsWith("text/event-stream")) {
+      await response.body?.cancel();
+      return;
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
     try {
-      const info = JSON.parse(event.data);
-      if (!info || !info.name || !info.type) return;
-      const key = `${info.type}:${info.name}`;
-      applyCheckingTracking(key, info);
-      const existing = cachedServerInfo[key];
-      if (shouldReplaceServerInfo(existing, info)) {
-        cachedServerInfo[key] = info;
+      while (!controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done || controller.signal.aborted) break;
+        buffer += value;
+        let boundary;
+        while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+          dispatchServerStreamEvent(buffer.slice(0, boundary.index));
+          buffer = buffer.slice(boundary.index + boundary[0].length);
+        }
       }
-      renderServers(cachedLocals, cachedRemotes);
-      if (currentView === "status") {
-        renderStatus(lastStatusResults.length > 0 ? lastStatusResults : buildStatusPlaceholders());
+    } finally {
+      reader.releaseLock();
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) console.debug("Server event stream disconnected", error);
+  } finally {
+    if (serverStream === controller) {
+      window.setTimeout(() => {
+        if (serverStream !== controller) return;
+        serverStream = null;
+        initServerStream();
+      }, 3000);
+    }
+  }
+}
+
+function dispatchServerStreamEvent(frame) {
+  // The server sends a named event with a single JSON data line, or a keepalive comment.
+  const [event, data] = frame.split(/\r?\n/, 2);
+  if (!event.startsWith("event: ") || !data?.startsWith("data: ")) return;
+  const handlers = {
+    server_info_snapshot(data) {
+      try {
+        const list = JSON.parse(data);
+        mergeServerInfoSnapshot(list);
+        renderServers(cachedLocals, cachedRemotes);
+        if (currentView === "status") {
+          renderStatus(lastStatusResults.length > 0 ? lastStatusResults : buildStatusPlaceholders());
+        }
+      } catch {
+        return;
       }
-    } catch {
-      return;
-    }
-  });
-  serverStream.addEventListener("scan_snapshot", (event) => {
-    try {
-      const list = JSON.parse(event.data);
-      if (!Array.isArray(list)) return;
-      applyStatusResults(list);
-    } catch {
-      return;
-    }
-  });
-  serverStream.addEventListener("scan_result", (event) => {
-    try {
-      const result = JSON.parse(event.data);
-      upsertStatusResult(result);
-    } catch {
-      return;
-    }
-  });
+    },
+    server_info(data) {
+      try {
+        const info = JSON.parse(data);
+        if (!info || !info.name || !info.type) return;
+        const key = `${info.type}:${info.name}`;
+        applyCheckingTracking(key, info);
+        const existing = cachedServerInfo[key];
+        if (shouldReplaceServerInfo(existing, info)) {
+          cachedServerInfo[key] = info;
+        }
+        renderServers(cachedLocals, cachedRemotes);
+        if (currentView === "status") {
+          renderStatus(lastStatusResults.length > 0 ? lastStatusResults : buildStatusPlaceholders());
+        }
+      } catch {
+        return;
+      }
+    },
+    scan_snapshot(data) {
+      try {
+        const list = JSON.parse(data);
+        if (!Array.isArray(list)) return;
+        applyStatusResults(list);
+      } catch {
+        return;
+      }
+    },
+    scan_result(data) {
+      try {
+        const result = JSON.parse(data);
+        upsertStatusResult(result);
+      } catch {
+        return;
+      }
+    },
+  };
+  const eventName = event.slice(7);
+  if (Object.hasOwn(handlers, eventName)) handlers[eventName](data.slice(6));
 }
 
 function formatAppVersionLabel(version) {

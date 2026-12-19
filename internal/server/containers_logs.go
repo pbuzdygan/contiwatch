@@ -17,9 +17,9 @@ import (
 	"contiwatch/internal/config"
 	"contiwatch/internal/dockerwatcher"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/gorilla/websocket"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/client"
 )
 
 const (
@@ -112,7 +112,7 @@ func (s *Server) handleLocalContainerLogs(w http.ResponseWriter, r *http.Request
 	}
 	defer watcher.Close()
 
-	opts := container.LogsOptions{
+	opts := client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     follow,
