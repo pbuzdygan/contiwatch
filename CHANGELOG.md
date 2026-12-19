@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.3.6
+
+### Bug fixes
+
+- CI: align the Go toolchain used by the vulnerability check and image builder, resolving the dependency audit failures on Dependabot pull requests.
+
+### Improvements
+
+- Build tooling: update the GitHub Actions for Go setup, Node.js setup, and Docker registry login.
+- Stack editor: update CodeMirror autocomplete, commands, lint, and view packages.
+
+### Security
+
+- Build with Go 1.27.5, update `golang.org/x/net` to v0.65.0 and OpenTelemetry to v1.47.0, and use Alpine 3.25.1 for the runtime image.
+- Server events: authenticate `/api/servers/stream` with the `X-Contiwatch-Pin-Session` header. Clients upgrading from `?pin_session=…` must send the header. The browser reconnects after network interruptions and closes the stream when the UI is locked.
+
+### New features
+
+—
+
 ## v1.3.5
 
 ### Bug fixes

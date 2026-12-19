@@ -20,7 +20,7 @@ The public controller API exceptions are `/api/health`, `/api/version`, `/api/me
 
 The browser keeps its session per window/tab. Refresh in the same tab retains access; a new window/tab requires unlocking. The Lock action revokes the session. There is no short active-session timeout; the server expires sessions after 24 hours without authorized activity. Sessions are held in memory, so a process restart requires unlocking again.
 
-Browser Shell/Logs WebSockets use session-bound, single-use tickets valid for 30 seconds. The legacy `pin_session` query authentication path remains for SSE and compatibility; it has not been removed by the ticket migration. Keep these URLs and other credentials out of logs. See [API authentication](api.md#authentication-and-agent-availability).
+Browser Shell/Logs WebSockets use session-bound, single-use tickets valid for 30 seconds. The browser sends the PIN session in the `X-Contiwatch-Pin-Session` header for the SSE stream. Keep authentication headers and WebSocket ticket URLs out of logs. See [API authentication](api.md#authentication-and-agent-availability).
 
 Logout closes WebSockets and SSE streams associated with the revoked session, including WebSockets opened using its single-use tickets. Shell and Logs share a limit of 64 active connections per process. Client messages are limited to 256 KiB and incoming remote-agent messages to 16 MiB; proxy payloads are streamed without allocating an entire message. Standard ping/pong runs every 30 seconds with a 90-second pong deadline, and writes have a 30-second stall limit. Keep reverse proxies compatible with these control frames. This does not shorten container-update or Compose execution budgets.
 

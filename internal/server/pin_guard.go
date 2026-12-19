@@ -140,13 +140,7 @@ func (s *Server) pinSessionTokenFromRequest(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if value := strings.TrimSpace(r.Header.Get(pinSessionHeaderName)); value != "" {
-		return value
-	}
-	if value := strings.TrimSpace(r.URL.Query().Get("pin_session")); value != "" {
-		return value
-	}
-	return ""
+	return strings.TrimSpace(r.Header.Get(pinSessionHeaderName))
 }
 
 func pinWebSocketAPIPath(path string) bool {

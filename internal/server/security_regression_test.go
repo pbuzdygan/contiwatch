@@ -58,7 +58,7 @@ func TestConfigResponsesRedactTokensAndKeepSavedCredentials(t *testing.T) {
 	}
 }
 
-func TestLegacySSESessionRevokedOnLogout(t *testing.T) {
+func TestSSERequiresSessionHeaderAndClosesOnLogout(t *testing.T) {
 	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -73,14 +73,31 @@ func TestLegacySSESessionRevokedOnLogout(t *testing.T) {
 	defer endpoint.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.URL+"/api/servers/stream?pin_session="+token, nil)
+	streamURL := endpoint.URL + "/api/servers/stream"
+	legacyRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL+"?pin_session="+token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyResponse, err := http.DefaultClient.Do(legacyRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyResponse.Body.Close()
+	if legacyResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("query token returned status %d, want 401", legacyResponse.StatusCode)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(pinSessionHeaderName, token)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		t.Fatal("legacy SSE authentication failed")
+		t.Fatal("SSE header authentication failed")
 	}
 	s.revokePinSession(token)
 	if _, err := io.ReadAll(response.Body); err != nil {
