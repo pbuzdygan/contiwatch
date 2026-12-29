@@ -2081,6 +2081,11 @@ input::placeholder {
   border-color: color-mix(in srgb, var(--status-success), transparent 55%);
 }
 
+.stack-modal-operation.is-warning {
+  border-color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning), var(--color-surface) 85%);
+}
+
 .stack-modal-operation.is-error {
   color: var(--status-error);
   border-color: color-mix(in srgb, var(--status-error), transparent 55%);

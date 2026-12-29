@@ -51,6 +51,8 @@ The editor and stack action notifications show the current Compose stage when av
 
 A remote job captures the saved Compose and optional `.env` files at submission. A later save applies to subsequent remote jobs. A local action uses the existing project directory so relative paths and service-level `env_file` references retain their meaning. Saving the same local stack returns a conflict while the action is using its files. Once the action finishes, retry the save. An action that removes a stack also reserves its stored project until it finishes. These protections apply to changes made through Contiwatch.
 
+Refreshing the same browser tab reconnects to stack jobs started in that tab and shows progress or the final outcome in notifications. Reconnecting requests job status without submitting the action again. If the controller has lost the job, for example after a restart, the result is reported as unconfirmed. Check the stack state before retrying.
+
 About 90 seconds before the limit, a warning offers an Extend button that adds 10 minutes. Without extension, the action stops when its timeout expires. Remote extension requires agent version `1.3.4` or newer; older agents fall back to synchronous execution without extension. See the [stack API](api.md#stacks).
 
 ## Server health check

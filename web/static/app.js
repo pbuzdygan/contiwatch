@@ -709,6 +709,7 @@ async function submitPinGuard() {
       if (pinGuardInput) pinGuardInput.value = "";
       setPinGuardState(true, true);
       initServerStream();
+      resumeStackJobs();
       return;
     }
     if (res.status === 429 || (payload && payload.error === "LOCKOUT")) {
@@ -1553,12 +1554,19 @@ async function runStackActionFromModal(action) {
   }
   setStackModalOperation(action, progressLabels[action] || "Running stack action…", "progress");
   let lastStage = "";
+  let unconfirmed = false;
   const completed = await runStackAction(name, action, (job) => {
+    if (job.status === "unconfirmed") {
+      unconfirmed = true;
+      return;
+    }
     lastStage = stackJobStageLabel(job);
     setStackModalOperation(action, lastStage || progressLabels[action] || "Running stack action…", "progress");
   });
   if (completed) {
     setStackModalOperation("", successLabels[action] || "Stack action completed.", "success");
+  } else if (unconfirmed) {
+    setStackModalOperation("", "Stack action result unconfirmed. Check the stack state.", "warning");
   } else {
     setStackModalOperation("", lastStage
       ? `Stack action failed · ${lastStage}. Check the error notification for details.`
@@ -8134,7 +8142,9 @@ async function runStackAction(name, action, onProgress) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scope, name, action }),
     });
-    await waitForStackJob(job, name, action, onProgress);
+    const reference = { id: job.id, scope, name, action };
+    rememberStackJob(reference);
+    await waitForStackJob(reference, job, onProgress);
     markStackStatusOverrideCompleted(name);
     await refreshStacks({ silent: true });
     const normalized = String(action || "").toLowerCase();
@@ -8154,7 +8164,15 @@ async function runStackAction(name, action, onProgress) {
     return true;
   } catch (err) {
     stackStatusOverrides.delete(name);
-    notify({ type: "error", message: err.message || "Stack action failed." });
+    if (err.code === "stack_job_unconfirmed" || err.code === "pin_required") {
+      if (onProgress) onProgress({ status: "unconfirmed" });
+    }
+    if (err.code !== "pin_required") {
+      notify({
+        type: err.code === "stack_job_unconfirmed" ? "warning" : "error",
+        message: err.message || "Stack action failed.",
+      });
+    }
     return false;
   }
 }
@@ -8162,6 +8180,52 @@ async function runStackAction(name, action, onProgress) {
 const STACK_JOB_POLL_INTERVAL_MS = 2000;
 const STACK_JOB_SLOW_WARNING_MS = 90 * 1000;
 const STACK_JOB_MAX_POLL_FAILURES = 10;
+
+const stackJobsStorageKey = "contiwatch_stack_jobs";
+const activeStackJobPolls = new Set();
+
+function readStoredStackJobs() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(stackJobsStorageKey) || "[]");
+    if (Array.isArray(saved)) {
+      return saved.filter((job) => job && typeof job.id === "string" && /^[a-f0-9]{32}$/.test(job.id)
+        && typeof job.scope === "string" && typeof job.name === "string" && typeof job.action === "string");
+    }
+  } catch {
+    // Polling in the current page works even when session storage is unavailable.
+  }
+  return [];
+}
+
+function writeStoredStackJobs(jobs) {
+  try {
+    if (jobs.length > 0) sessionStorage.setItem(stackJobsStorageKey, JSON.stringify(jobs));
+    else sessionStorage.removeItem(stackJobsStorageKey);
+  } catch {
+    // The browser may block session storage.
+  }
+}
+
+function rememberStackJob(reference) {
+  writeStoredStackJobs([...readStoredStackJobs().filter(({ id }) => id !== reference.id), reference]);
+}
+
+function resumeStackJobs() {
+  for (const reference of readStoredStackJobs()) {
+    if (activeStackJobPolls.has(reference.id)) continue;
+    const target = `Stack ${reference.name} (${reference.scope})`;
+    waitForStackJob(reference)
+      .then(() => notify({ type: "success", message: `${target}: ${reference.action} completed.` }))
+      .catch((err) => {
+        if (err.code === "pin_required") return;
+        const unconfirmed = err.code === "stack_job_unconfirmed";
+        notify({
+          type: unconfirmed ? "warning" : "error",
+          message: unconfirmed ? err.message : `${target}: ${reference.action} failed. ${err.message}`,
+        });
+      });
+  }
+}
 
 function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -8197,39 +8261,53 @@ function stackJobStageLabel(job) {
  * deadline a warning toast offers to extend it; if nobody extends it the
  * server-side timeout ends the action. Throws with the job error on failure.
  */
-async function waitForStackJob(initialJob, name, action, onProgress) {
+async function waitForStackJob(reference, initialJob = null, onProgress) {
+  const { id, name, action, scope } = reference;
   const tracker = { job: initialJob, warnedDeadline: "" };
-  const warningId = `stack-job-slow-${initialJob.id}`;
-  const progressId = `stack-job-progress-${initialJob.id}`;
+  const warningId = `stack-job-slow-${id}`;
+  const progressId = `stack-job-progress-${id}`;
+  const target = `Stack ${name} (${scope})`;
   let reportedStage;
   let failures = 0;
+  activeStackJobPolls.add(id);
   try {
-    while (tracker.job.status === "running") {
-      const stage = stackJobStageLabel(tracker.job);
-      if (stage !== reportedStage) {
-        reportedStage = stage;
-        if (onProgress) {
-          onProgress(tracker.job);
-        } else if (stage) {
-          notify({ id: progressId, type: "info", message: `Stack ${name} · ${stage}`, timeoutMs: tracker.job.remaining_ms });
+    while (!tracker.job || tracker.job.status === "running") {
+      if (tracker.job) {
+        const stage = stackJobStageLabel(tracker.job);
+        if (stage !== reportedStage) {
+          reportedStage = stage;
+          if (onProgress) {
+            onProgress(tracker.job);
+          } else {
+            notify({ id: progressId, type: "info", message: `${target} · ${stage || "Action in progress"}`,
+              timeoutMs: tracker.job.remaining_ms });
+          }
         }
+        maybeWarnSlowStackJob(tracker, warningId, name, action);
       }
-      maybeWarnSlowStackJob(tracker, warningId, name, action);
-      await delay(STACK_JOB_POLL_INTERVAL_MS);
+      if (tracker.job || failures > 0) await delay(STACK_JOB_POLL_INTERVAL_MS);
       try {
-        tracker.job = await fetchJSON(`/api/stacks/jobs?id=${encodeURIComponent(initialJob.id)}`);
+        const job = await fetchJSON(`/api/stacks/jobs?id=${encodeURIComponent(id)}`);
+        if (job?.id !== id || !["running", "succeeded", "failed"].includes(job.status)) {
+          throw new Error("Invalid stack job status.");
+        }
+        tracker.job = job;
         failures = 0;
       } catch (err) {
-        if (err.status === 404 || err.code === "pin_required") {
-          throw new Error(err.status === 404
-            ? `Stack ${name}: ${action} status was lost (Contiwatch restarted?). Check the stack state.`
-            : err.message);
+        if (err.code === "pin_required") throw err;
+        const missing = err.status === 404;
+        if (missing || ++failures >= STACK_JOB_MAX_POLL_FAILURES) {
+          if (missing) writeStoredStackJobs(readStoredStackJobs().filter((job) => job.id !== id));
+          const reason = missing ? "The controller no longer has this job." : "No usable status was received from the controller.";
+          throw Object.assign(new Error(`${target}: ${action} result unconfirmed. ${reason} Check the stack state.`), {
+            code: "stack_job_unconfirmed",
+          });
         }
-        failures += 1;
-        if (failures >= STACK_JOB_MAX_POLL_FAILURES) throw err;
       }
     }
+    writeStoredStackJobs(readStoredStackJobs().filter((job) => job.id !== id));
   } finally {
+    activeStackJobPolls.delete(id);
     removeToast(warningId);
     removeToast(progressId);
   }
@@ -10164,6 +10242,7 @@ async function init() {
   }
   await bootstrapPinGuard();
   await waitForPinUnlock();
+  resumeStackJobs();
 
   if (sidebarSearch) {
     sidebarSearch.addEventListener("input", (event) => {

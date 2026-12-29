@@ -10,7 +10,7 @@ const functions = [
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
   "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
-  "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
+  "stackJobStageLabel", "readStoredStackJobs", "writeStoredStackJobs", "rememberStackJob", "waitForStackJob", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
   assert.notEqual(start, -1, `Missing application function: ${name}`);
@@ -38,8 +38,19 @@ function element() {
 
 function fixture() {
   const requests = [];
+  const storage = new Map();
   let persisted = { compose_yaml: "services:\n  app:\n    image: example:v1", env: "KEY=old", has_env: true };
   const context = {
+    stackJobsStorageKey: "contiwatch_stack_jobs", activeStackJobPolls: new Set(),
+    STACK_JOB_POLL_INTERVAL_MS: 1, STACK_JOB_MAX_POLL_FAILURES: 2,
+    sessionStorage: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+    delay: async () => {},
+    maybeWarnSlowStackJob() {},
+    removeToast() {},
     document: { activeElement: null },
     window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn(), confirm: () => assert.fail("Unexpected confirmation") },
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split",
@@ -398,4 +409,46 @@ test(".env removal switches from a trash icon to a confirm checkmark", async () 
   assert(!c.stackEnvDeleteBtn.classList.contains("secondary"));
   assert(c.stackEnvDeleteIcon.classList.contains("icon-check"));
   assert(!c.stackEnvDeleteIcon.classList.contains("icon-trash"));
+});
+
+test("A stored stack job can be watched by ID without starting the action again", async () => {
+  const { context: c } = fixture();
+  const reference = { id: "1".repeat(32), name: "app", action: "redeploy", scope: "local:test" };
+  c.rememberStackJob(reference);
+  const hits = [];
+  c.fetchJSON = async (url, options) => {
+    hits.push(url);
+    assert.equal(options, undefined);
+    return hits.length === 1
+      ? { id: reference.id, status: "running", action: "redeploy", stage: "pull" }
+      : { id: reference.id, status: "succeeded", action: "redeploy", stage: "up" };
+  };
+  const notices = [];
+  c.notify = (notice) => notices.push(notice);
+  const result = await c.waitForStackJob(c.readStoredStackJobs()[0]);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(hits, Array(2).fill(`/api/stacks/jobs?id=${reference.id}`));
+  assert.match(notices[0].message, /Pulling images/);
+  assert.equal(c.readStoredStackJobs().length, 0);
+});
+
+test("An unknown job is unconfirmed and a PIN interruption retains the reference", async () => {
+  const { context: c } = fixture();
+  const reference = { id: "2".repeat(32), name: "app", action: "redeploy", scope: "remote:test" };
+  c.rememberStackJob(reference);
+  c.fetchJSON = async () => { throw Object.assign(new Error("PIN required"), { code: "pin_required" }); };
+  await assert.rejects(c.waitForStackJob(reference), { code: "pin_required" });
+  assert.equal(c.readStoredStackJobs().length, 1);
+  c.fetchJSON = async () => { throw Object.assign(new Error("Not found"), { status: 404 }); };
+  await assert.rejects(c.waitForStackJob(reference), { code: "stack_job_unconfirmed" });
+  assert.equal(c.readStoredStackJobs().length, 0);
+});
+
+test("Polling failures keep the job available for a later reconnect", async () => {
+  const { context: c } = fixture();
+  const reference = { id: "3".repeat(32), name: "app", action: "up", scope: "remote:test" };
+  c.rememberStackJob(reference);
+  c.fetchJSON = async () => { throw new Error("Network unavailable"); };
+  await assert.rejects(c.waitForStackJob(reference), { code: "stack_job_unconfirmed" });
+  assert.equal(c.readStoredStackJobs().length, 1);
 });
