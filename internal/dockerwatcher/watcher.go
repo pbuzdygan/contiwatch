@@ -245,15 +245,8 @@ func (w *Watcher) Close() error {
 	return w.client.Close()
 }
 
+// Scan detects available image updates without changing containers.
 func (w *Watcher) Scan(ctx context.Context, cfg config.Config) (ScanResult, error) {
-	return w.scan(ctx, cfg, false)
-}
-
-func (w *Watcher) ScanNoUpdate(ctx context.Context, cfg config.Config) (ScanResult, error) {
-	return w.scan(ctx, cfg, true)
-}
-
-func (w *Watcher) scan(ctx context.Context, cfg config.Config, scanOnly bool) (ScanResult, error) {
 	containers, err := w.listContainers(ctx)
 	if err != nil {
 		return ScanResult{}, err
@@ -270,7 +263,7 @@ func (w *Watcher) scan(ctx context.Context, cfg config.Config, scanOnly bool) (S
 			result.Error = "scan cancelled manually"
 			return result, nil
 		}
-		status := w.scanContainer(ctx, item, cfg, scanOnly)
+		status := w.scanContainer(ctx, item, cfg)
 		result.Containers = append(result.Containers, status)
 		if ctx.Err() != nil {
 			result.Error = "scan cancelled manually"
@@ -623,7 +616,7 @@ func stackFromLabels(labels map[string]string) string {
 	return "-"
 }
 
-func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg config.Config, scanOnly bool) ContainerStatus {
+func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg config.Config) ContainerStatus {
 	status := ContainerStatus{
 		ID:          item.ID,
 		Name:        strings.TrimPrefix(firstOrEmpty(item.Names), "/"),
@@ -688,52 +681,7 @@ func (w *Watcher) scanContainer(ctx context.Context, item container.Summary, cfg
 		return status
 	}
 	status.NewImageID = remoteDigest
-	status.UpdateAvailable = remoteDigest != "" && localDigest != "" && remoteDigest != localDigest
-	if !status.UpdateAvailable {
-		return status
-	}
-
-	if status.Policy == config.PolicyUpdate {
-		if scanOnly {
-			return status
-		}
-		if inspect.State != nil && inspect.State.Paused {
-			status.Error = "skipped: container paused"
-			return status
-		}
-
-		wasRunning := inspect.State != nil && inspect.State.Running
-		if !wasRunning && !cfg.UpdateStoppedContainers {
-			status.Error = "skipped: container not running"
-			return status
-		}
-
-		newContainerID, err := w.recreateContainer(ctx, inspect, imageRef, wasRunning)
-		if err != nil {
-			status.Error = err.Error()
-			return status
-		}
-		if newContainerID != "" && status.NewImageID != "" {
-			if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil {
-				if newInspect.Image != "" && newInspect.Image != status.NewImageID {
-					// Retry once using the resolved image ID to avoid tag-resolution edge cases.
-					if retryID, retryErr := w.recreateContainer(ctx, newInspect, status.NewImageID, wasRunning); retryErr == nil {
-						if retryInspect, err := w.inspectContainer(ctx, retryID); err == nil && retryInspect.Image == status.NewImageID {
-							newContainerID = retryID
-						} else if retryErr == nil {
-							status.Error = fmt.Sprintf("update applied unexpected image: expected %s got %s", status.NewImageID, retryInspect.Image)
-							return status
-						}
-					} else {
-						status.Error = fmt.Sprintf("update applied unexpected image (expected %s got %s); retry failed: %v", status.NewImageID, newInspect.Image, retryErr)
-						return status
-					}
-				}
-			}
-		}
-		status.Updated = true
-	}
-
+	status.UpdateAvailable = remoteDigest != localDigest
 	return status
 }
 
@@ -1447,50 +1395,45 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		name = containerID
 	}
 
-	previousState := "unknown"
-	if inspect.State != nil {
-		if inspect.State.Paused {
-			previousState = "paused"
-		} else if inspect.State.Running {
-			previousState = "online"
-		} else {
-			previousState = "stopped"
-		}
+	if inspect.Config == nil || inspect.Config.Image == "" {
+		return UpdateResult{}, errors.New("missing image reference")
 	}
-
-	if inspect.State != nil && inspect.State.Paused {
+	imageRef := inspect.Config.Image
+	if inspect.State == nil {
+		return UpdateResult{}, errors.New("cannot update container with unknown runtime state")
+	}
+	if inspect.State.Paused {
 		return UpdateResult{
 			ID:            containerID,
 			Name:          name,
-			Image:         inspect.Config.Image,
-			Updated:       false,
-			PreviousState: previousState,
-			CurrentState:  previousState,
+			Image:         imageRef,
+			PreviousState: "paused",
+			CurrentState:  "paused",
 			Message:       "skipped: container paused",
 		}, nil
 	}
 
-	imageRef := ""
-	if inspect.Config != nil {
-		imageRef = inspect.Config.Image
-	}
-	if imageRef == "" {
-		return UpdateResult{}, errors.New("missing image reference")
+	wasRunning := inspect.State.Running
+	previousState := "stopped"
+	if wasRunning {
+		previousState = "online"
 	}
 
 	if err := w.pullImage(ctx, imageRef); err != nil {
-		return UpdateResult{}, err
+		return UpdateResult{}, fmt.Errorf("pull update image: %w", err)
 	}
 
 	newImage, err := w.client.ImageInspect(ctx, imageRef)
 	if err != nil {
-		return UpdateResult{}, err
+		return UpdateResult{}, fmt.Errorf("inspect pulled image: %w", err)
 	}
 
 	oldImageID := inspect.Image
 	newImageID := newImage.ID
-	updateAvailable := newImage.ID != "" && newImage.ID != inspect.Image
-	if !updateAvailable {
+	if newImageID == "" {
+		return UpdateResult{}, errors.New("pulled image ID is unavailable")
+	}
+	if newImageID == oldImageID {
 		return UpdateResult{
 			ID:             containerID,
 			Name:           name,
@@ -1505,7 +1448,6 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		}, nil
 	}
 
-	wasRunning := inspect.State != nil && inspect.State.Running
 	startAfter := wasRunning || forceStart
 	if !wasRunning && !forceStart && !cfg.UpdateStoppedContainers {
 		return UpdateResult{
@@ -1527,42 +1469,37 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		return UpdateResult{}, err
 	}
 
-	appliedImageID := ""
-	if newContainerID != "" {
-		if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil {
-			appliedImageID = newInspect.Image
-			if newImageID != "" && appliedImageID != "" && appliedImageID != newImageID {
-				// Retry once using the resolved image ID to avoid tag-resolution edge cases.
-				retryID, retryErr := w.recreateContainer(ctx, newInspect, newImageID, startAfter)
-				if retryErr != nil {
-					return UpdateResult{}, fmt.Errorf("updated unexpected image (expected %s got %s); retry failed: %w", newImageID, appliedImageID, retryErr)
-				}
-				retryInspect, err := w.inspectContainer(ctx, retryID)
-				if err != nil {
-					return UpdateResult{}, fmt.Errorf("updated unexpected image (expected %s got %s); retry inspect failed: %w", newImageID, appliedImageID, err)
-				}
-				if retryInspect.Image != newImageID {
-					return UpdateResult{}, fmt.Errorf("updated unexpected image (expected %s got %s); retry still on %s", newImageID, appliedImageID, retryInspect.Image)
-				}
-				newContainerID = retryID
-				appliedImageID = retryInspect.Image
-			}
+	replacement, err := w.inspectContainer(ctx, newContainerID)
+	if err != nil {
+		return UpdateResult{}, fmt.Errorf("verify updated container: %w", err)
+	}
+	if replacement.Image == "" {
+		return UpdateResult{}, errors.New("verify updated container: applied image ID is unavailable")
+	}
+	if replacement.Image != newImageID {
+		// A moving tag may resolve differently between pull and create.
+		newContainerID, err = w.recreateContainer(ctx, replacement, newImageID, startAfter)
+		if err != nil {
+			return UpdateResult{}, fmt.Errorf("retry update with expected image %s: %w", newImageID, err)
 		}
+		replacement, err = w.inspectContainer(ctx, newContainerID)
+		if err != nil {
+			return UpdateResult{}, fmt.Errorf("verify updated container after retry: %w", err)
+		}
+		if replacement.Image != newImageID {
+			return UpdateResult{}, fmt.Errorf("verify updated container: expected image %s, got %q", newImageID, replacement.Image)
+		}
+	}
+	if replacement.State == nil {
+		return UpdateResult{}, errors.New("verify updated container: runtime state is unavailable")
+	}
+	if replacement.State.Paused || replacement.State.Restarting || replacement.State.Dead || replacement.State.Running != startAfter {
+		return UpdateResult{}, fmt.Errorf("verify updated container: unexpected runtime state %q", replacement.State.Status)
 	}
 
 	currentState := "stopped"
-	if startAfter {
+	if replacement.State.Running {
 		currentState = "online"
-	}
-
-	if newContainerID != "" {
-		if newInspect, err := w.inspectContainer(ctx, newContainerID); err == nil && newInspect.State != nil {
-			if newInspect.State.Running {
-				currentState = "online"
-			} else {
-				currentState = "stopped"
-			}
-		}
 	}
 
 	message := "updated and restored state"
@@ -1582,7 +1519,7 @@ func (w *Watcher) updateContainer(ctx context.Context, containerID string, cfg c
 		Image:          imageRef,
 		OldImageID:     oldImageID,
 		NewImageID:     newImageID,
-		AppliedImageID: appliedImageID,
+		AppliedImageID: replacement.Image,
 		Updated:        true,
 		PreviousState:  previousState,
 		CurrentState:   currentState,

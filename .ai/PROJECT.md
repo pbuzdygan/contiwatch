@@ -30,5 +30,6 @@ Read these only when the task concerns their topic; preserve their unresolved ch
 - [Toast overlay record](../docs/toast-overlay-plan.md): core behavior is implemented; original design guidance and browser validation criteria remain. Verify the current implementation before treating any work as pending.
 - [Discord notification scenarios](../docs/discord-webhook.md): consult when changing notification content or triggers.
 - [Release check guide](../docs/release-check.md): Contiwatch image tagging, version resolution, backend caching, and channel-selection behavior; verify against the actual workflow and current implementation.
+- [Sencho-inspired product review and roadmap](plans/sencho-inspired-roadmap.md): current feature gaps, proposed priorities, and acceptance criteria for update reliability, Compose diagnostics, recovery, and fleet operations.
 
 Keep existing plans at their current paths. Save a new plan under `.ai/plans/` only when it needs to survive a session, and link existing evidence rather than duplicating it. No handoff note is needed for completed work.

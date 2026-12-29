@@ -40,17 +40,17 @@ See [scheduler configuration](configuration.md#scheduler) for plan formats and t
 After a server scan and its automatic updates, Contiwatch sends `Contiwatch updates` when either:
 
 - `discord_notify_on_update_detected=true` and at least one update was detected; or
-- `discord_notify_on_container_updated=true` and at least one container was updated.
+- `discord_notify_on_container_updated=true` and at least one container was updated or an attempted update failed or could not be confirmed.
 
 The description includes `Server: <name> (local|remote)` and `Scanned images: <total>`. When detection notifications are enabled it adds `Updates detected: <detected>` and `Remaining outdated: <remaining>`. When update-result notifications are enabled it adds `Updated: <updated>`. Nonzero failures add `Failed: <failed>`.
 
 The `Containers still outdated:` list is included when detection notifications are enabled and remaining outdated containers exist. The `Containers updated:` list is included when update-result notifications are enabled and updates succeeded.
 
-Automatic local and remote updates are aggregated into this scan summary; they do not generate a separate notification for each container. Failures alone do not satisfy the summary's notification trigger when no update was detected or completed.
+Automatic local and remote updates are aggregated into this scan summary; they do not generate a separate notification for each container. The update-result switch includes a limited list of failed or unconfirmed attempts, with the container and operation stage when known. A batch that only fails to inspect images during detection follows the detection notification rules.
 
 ## Manual container update result
 
-The manual update handler sends a per-container `Contiwatch updates` result when global conditions and `discord_notify_on_container_updated=true` hold and the operation reaches result processing. An error returned earlier by the handler is not a guaranteed per-container delivery.
+The manual update handler sends a per-container `Contiwatch updates` result when global conditions and `discord_notify_on_container_updated=true` hold and the operation reaches result processing. Failed manual container updates also send a result. An unavailable remote response is reported as unconfirmed. Failure summaries use stage descriptions without raw Docker or registry errors.
 
 ```text
 Server: <serverName>
@@ -60,7 +60,7 @@ Previous state: <previous>
 Current state: <current>
 ```
 
-`Result` is `updated` when `Updated=true`; otherwise it is the non-empty result `Message` (for example `update triggered; agent restarting`), or `not updated` if there is no message. Scheduled/automatic updates use the scan summary above.
+`Result` is `updated` when `Updated=true`; otherwise it is the non-empty result `Message` (for example `update triggered; agent restarting`), or `not updated` if there is no message. Scheduled/automatic updates use the scan summary above. Recent update results are available in the rolling 200-entry Events buffer until the process restarts or Events are cleared.
 
 ## Payload and failures
 

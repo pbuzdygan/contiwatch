@@ -68,6 +68,8 @@ Previews return `tz`, `now`, `next_runs`, and optional `error`. Invalid preview 
 
 Update results include `old_image_id`, `new_image_id`, and `applied_image_id` to diagnose tag/image mismatches. Scan entries mark the responding Contiwatch container with `self=true`; the controller updates that agent last and verifies its post-restart status. Runtime metadata supplements hostname detection. Legacy agents without the marker are recognized conservatively by their Contiwatch image and agent-style name.
 
+For a successful ordinary replacement, `updated: true` confirms that Docker reported the expected image and running or stopped state immediately after creation. Local and remote automatic updates record failures on the affected container in the scan result. A successful response does not imply a healthcheck passed.
+
 A full manual or scheduled batch has no shared deadline; individual remote operations remain bounded. Periodic scans are disabled by default and use the configured schedule when enabled. See [policies and scan behavior](user-guide.md#container-policies).
 
 ## Containers and images

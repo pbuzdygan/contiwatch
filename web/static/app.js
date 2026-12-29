@@ -1558,6 +1558,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   name.append(titleIcon, titleText);
   card.appendChild(name);
 
+  const scanError = String(container.error || "");
+  const updateFailed = scanError.startsWith("update failed:");
   const statusLine = document.createElement("div");
   let statusLabel = "Up to date";
   let statusClass = "details-card-status success";
@@ -1574,6 +1576,13 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     statusLabel = "Skipped";
     statusClass = "details-card-status warning";
     statusIcon = '<svg xmlns="http://www.w3.org/2000/svg" class="details-card-status-icon icon icon-tabler icons-tabler-outline icon-tabler-chevrons-right" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 7l5 5l-5 5" /><path d="M13 7l5 5l-5 5" /></svg>';
+  }
+  if (updateFailed) {
+    statusLabel = scanError.startsWith("update failed: update result unconfirmed:")
+      ? "Update unconfirmed"
+      : "Update failed";
+    statusClass = "details-card-status warning";
+    statusIcon = "";
   }
   statusLine.className = statusClass;
   statusLine.innerHTML = `${statusIcon}<span>${statusLabel}</span>`;
@@ -1639,14 +1648,15 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   const currentImageID = container.image_id || "unknown";
   const newImageID = container.new_image_id || "unknown";
   let infoText = `Current image: ${currentImageID}\nNew image: ${newImageID}`;
-  if (container.error && String(container.error).startsWith("skipped: digest unknown")) {
-    const errText = String(container.error);
+  if (updateFailed) {
+    infoText += `\n${scanError}`;
+  } else if (scanError.startsWith("skipped: digest unknown")) {
     let reason = "registry/local digest unavailable";
-    if (errText.includes("local digest unavailable")) {
+    if (scanError.includes("local digest unavailable")) {
       reason = "local digest unavailable";
-    } else if (errText.includes("registry digest unavailable")) {
+    } else if (scanError.includes("registry digest unavailable")) {
       reason = "registry digest unavailable";
-    } else if (errText.includes("registry error")) {
+    } else if (scanError.includes("registry error")) {
       reason = "registry error";
     }
     infoText += `\nSkipped: digest unknown (${reason}).`;
@@ -2153,7 +2163,9 @@ function renderStatus(results) {
         return error && !error.startsWith("skipped:");
       }).length
       : 0;
-    const upToDate = totalScanned > 0 ? Math.max(0, totalScanned - updates - updated - skipped - failed) : 0;
+    const upToDate = hasCheckedAt && Array.isArray(result.containers)
+      ? result.containers.filter((container) => !container.update_available && !container.updated && !container.error).length
+      : 0;
 
     const upToDateEl = document.createElement("span");
     upToDateEl.className = `summary-metric${hasCheckedAt && upToDate > 0 ? " metric-success" : ""}`;
