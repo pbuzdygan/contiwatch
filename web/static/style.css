@@ -2409,9 +2409,24 @@ input::placeholder {
   mask-image: url("/icons/ui/chevron-right.svg");
 }
 
-.icon-file-settings {
-  -webkit-mask-image: url("/icons/ui/file-settings.svg");
-  mask-image: url("/icons/ui/file-settings.svg");
+.icon-text-wrap {
+  -webkit-mask-image: url("/icons/ui/text-wrap.svg");
+  mask-image: url("/icons/ui/text-wrap.svg");
+}
+
+[aria-pressed="true"] > .icon-text-wrap {
+  -webkit-mask-image: url("/icons/ui/text-wrap-disabled.svg");
+  mask-image: url("/icons/ui/text-wrap-disabled.svg");
+}
+
+.icon-versions {
+  -webkit-mask-image: url("/icons/ui/versions.svg");
+  mask-image: url("/icons/ui/versions.svg");
+}
+
+[aria-pressed="true"] > .icon-versions {
+  -webkit-mask-image: url("/icons/ui/versions-off.svg");
+  mask-image: url("/icons/ui/versions-off.svg");
 }
 
 .icon-chevron-down {
@@ -6068,6 +6083,16 @@ input::placeholder {
   border-radius: 0 0 var(--r-card) var(--r-card);
 }
 
+.stack-file-action-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.stack-file-action-group > button {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
 .stack-file-actions {
   position: relative;
 }
@@ -6079,12 +6104,15 @@ input::placeholder {
 .stack-file-actions summary {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-1);
+  justify-content: center;
+  width: 26px;
+  padding-inline: 0;
   white-space: nowrap;
   cursor: pointer;
   list-style: none;
   border: 1px solid var(--color-border);
-  border-radius: var(--r-control);
+  border-inline-start: 0;
+  border-radius: 0 var(--r-control) var(--r-control) 0;
   background: var(--color-surface);
 }
 
@@ -6097,8 +6125,7 @@ input::placeholder {
   background: var(--row-hover);
 }
 
-.stack-file-actions summary:focus-visible,
-.stack-file-menu input:focus-visible {
+.stack-file-actions summary:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
@@ -6117,12 +6144,9 @@ input::placeholder {
   box-shadow: var(--tooltip-shadow);
 }
 
-.stack-file-menu label {
-  display: flex;
-  flex-direction: row;
-  margin: 0;
-  align-items: center;
-  gap: var(--s-2);
+.stack-file-menu-empty {
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
 }
 
 .stack-file-menu button {
@@ -6135,13 +6159,6 @@ input::placeholder {
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
-}
-
-.stack-file-menu input[type="checkbox"] {
-  width: 1rem;
-  height: 1rem;
-  padding: 0;
-  accent-color: var(--color-primary);
 }
 
 .stack-file-previous,

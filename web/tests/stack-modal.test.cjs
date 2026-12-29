@@ -9,7 +9,7 @@ const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
-  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "setStackHistory", "loadPreviousStackFile", "closeStackFileActions", "openStackModal", "getStackModalValues",
+  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "closeStackFileActions", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
@@ -21,6 +21,7 @@ const functions = [
 
 function element() {
   const classes = new Set();
+  const attributes = new Map();
   return {
     value: "", textContent: "", dataset: {}, disabled: false,
     classList: {
@@ -28,7 +29,9 @@ function element() {
       contains: (name) => classes.has(name),
       toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
     },
-    setAttribute() {}, contains: () => false,
+    setAttribute: (name, value) => attributes.set(name, value),
+    getAttribute: (name) => attributes.get(name) ?? null,
+    contains: () => false,
     focus() { this.focused = true; },
   };
 }
@@ -42,7 +45,7 @@ function fixture() {
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
-    stackModalActionInProgress: "", stackModalSavedValues: null, stackHistoryDetail: {},
+    stackModalActionInProgress: "", stackModalSavedValues: null, stackHistoryDetail: {}, tooltipTarget: null,
     composeEditor: null, envEditor: null,
     isValidStackName: (name) => /^[A-Za-z0-9_-]+$/.test(name),
     showToast() {}, notify() {}, refreshStacks: async () => {},
@@ -68,7 +71,7 @@ function fixture() {
     "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
     "stackComposeFileActions", "stackEnvFileActions", "stackEnvDeleteLabel", "stackEnvRemoval", "stackEnvUndo",
     "stackRestoreEnvLabel", "stackHistoryEnvPreviousLabel", "stackHistoryComposePrevious", "stackHistoryEnvPrevious",
-    "stackHistoryComposeSaved", "stackHistoryEnvSaved",
+    "stackHistoryComposeSaved", "stackHistoryEnvSaved", "stackHistoryComposeEmpty", "stackHistoryEnvEmpty",
   ]) context[name] = element();
   vm.createContext(context);
   vm.runInContext(functions, context);
@@ -290,8 +293,12 @@ test("Loading previous .env edits the draft without saving or deploying", async 
 test("History switches are saved independently and mark the editor dirty", async () => {
   const { context: c } = fixture();
   await c.openStackModal("existing");
-  c.stackKeepEnv.checked = true;
-  c.refreshStackHistoryControls();
+  c.toggleStackHistory(c.stackKeepEnv);
+  assert.equal(c.stackKeepEnv.dataset.tooltip, "Disable .env version history");
+  c.toggleStackHistory(c.stackKeepEnv);
+  assert.equal(c.stackKeepEnv.dataset.tooltip, "Enable .env version history");
+  assert.equal(c.getStackModalChangedFields().length, 0);
+  c.toggleStackHistory(c.stackKeepEnv);
   assert.equal(c.getStackModalChangedFields().join(), ".env version history");
   c.fetchJSON = async (url, options) => {
     if (url === "/api/stacks/validate") return { valid: true };
@@ -318,4 +325,17 @@ test("Previous absence marks .env for removal on Save without clearing the draft
   assert.equal(c.stackEnvRemoval.classList.contains("hidden"), false);
   assert.equal(c.stackEnvUndo.disabled, false);
   assert.equal(persisted().has_env, true);
+});
+
+test("Wrap icon keeps the action name as a tooltip and accessible label", () => {
+  const { context: c } = fixture();
+  const button = element();
+  const values = [];
+  const editor = { setLineWrapping: (value) => values.push(value) };
+  c.toggleEditorWrap(editor, button);
+  assert.equal(button.dataset.tooltip, "No wrap");
+  assert.equal(button.getAttribute("aria-label"), "No wrap");
+  c.toggleEditorWrap(editor, button);
+  assert.equal(button.dataset.tooltip, "Wrap lines");
+  assert.deepEqual(values, [true, false]);
 });

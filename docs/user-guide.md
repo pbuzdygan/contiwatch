@@ -39,7 +39,7 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 
 ### Previous file versions
 
-Each stack can retain one previous Compose file and one previous `.env` independently. Both options are off by default. Open **File actions** in the relevant file panel, change **Keep one previous version**, and click **Save** to apply the settings. A successful save updates the previous version only for an enabled file whose contents or presence changed. Disabling an option and saving removes that file's previous version from Contiwatch. Backups have their own retention.
+Each stack can retain one previous Compose file and one previous `.env` independently. Both options are off by default. Use the **Enable version history** or **Disable version history** icon for the relevant file, then click **Save**. The arrow next to the icon opens **File actions**. A successful save updates the previous version only for an enabled file whose contents or presence changed. Disabling an option and saving removes that file's previous version from Contiwatch. Backups have their own retention.
 
 **Load as draft** loads that file into the editor as an unsaved change. If the previous version had no `.env` file, **Use this version** marks it for removal on Save. The same **Undo** action cancels both a history-based removal and a confirmed **Remove .env** action. Review it and click **Save** to store it, then use **Compose up** to apply it to the stack. The timestamps beside the controls show when each current file was written. An older `.env` can still contain previously used credentials, so enable its history only where that is intended.
 

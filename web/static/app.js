@@ -280,6 +280,8 @@ const stackEnvDeleteLabel = document.getElementById("stack-env-delete-label");
 const stackEnvRemoval = document.getElementById("stack-env-removal");
 const stackEnvUndo = document.getElementById("stack-env-undo");
 const stackRestoreEnvLabel = document.getElementById("stack-restore-env-label");
+const stackHistoryComposeEmpty = document.getElementById("stack-history-compose-empty");
+const stackHistoryEnvEmpty = document.getElementById("stack-history-env-empty");
 const stackHistoryEnvPreviousLabel = document.getElementById("stack-history-env-previous-label");
 const stackHistoryComposePrevious = document.getElementById("stack-history-compose-previous");
 const stackHistoryEnvPrevious = document.getElementById("stack-history-env-previous");
@@ -1242,13 +1244,27 @@ function toggleEditorWrap(editor, button) {
   editor.setLineWrapping(next);
   button.setAttribute("aria-pressed", next ? "true" : "false");
   button.classList.toggle("is-active", next);
-  button.textContent = next ? "No wrap" : "Wrap lines";
+  const action = next ? "No wrap" : "Wrap lines";
+  button.setAttribute("aria-label", action);
+  button.dataset.tooltip = action;
+  if (tooltipTarget === button) showTooltip(button);
+}
+
+function stackHistoryEnabled(button) {
+  return button?.getAttribute("aria-pressed") === "true";
+}
+
+function toggleStackHistory(button) {
+  if (!button || button.disabled) return;
+  button.setAttribute("aria-pressed", String(!stackHistoryEnabled(button)));
+  refreshStackHistoryControls();
+  if (tooltipTarget === button) showTooltip(button);
 }
 
 function setStackHistory(detail = {}) {
   stackHistoryDetail = detail;
-  if (stackKeepCompose) stackKeepCompose.checked = Boolean(detail.history?.keep_compose);
-  if (stackKeepEnv) stackKeepEnv.checked = Boolean(detail.history?.keep_env);
+  stackKeepCompose?.setAttribute("aria-pressed", String(Boolean(detail.history?.keep_compose)));
+  stackKeepEnv?.setAttribute("aria-pressed", String(Boolean(detail.history?.keep_env)));
   refreshStackHistoryControls();
 }
 
@@ -1257,21 +1273,29 @@ function refreshStackHistoryControls() {
   const history = stackHistoryDetail.history || {};
   const controls = [
     [stackKeepCompose, stackRestoreCompose, stackHistoryComposePrevious, stackHistoryComposeSaved,
-      stackHistoryComposeStatus, history.compose, stackHistoryDetail.updated_at],
+      stackHistoryComposeStatus, stackHistoryComposeEmpty, history.compose, stackHistoryDetail.updated_at, "Compose"],
     [stackKeepEnv, stackRestoreEnv, stackHistoryEnvPrevious, stackHistoryEnvSaved,
-      stackHistoryEnvStatus, history.env, stackHistoryDetail.env_updated_at],
+      stackHistoryEnvStatus, stackHistoryEnvEmpty, history.env, stackHistoryDetail.env_updated_at, ".env"],
   ];
-  for (const [keep, restore, previousRow, saved, status, previous, savedAt] of controls) {
+  for (const [keep, restore, previousRow, saved, status, empty, previous, savedAt, file] of controls) {
     if (!keep || !restore || !status) continue;
+    const enabled = stackHistoryEnabled(keep);
+    const action = `${enabled ? "Disable" : "Enable"} ${file} version history`;
     keep.disabled = busy;
-    restore.disabled = busy || !keep.checked || !previous;
-    if (previousRow) previousRow.classList.toggle("hidden", !previous || !keep.checked);
+    keep.setAttribute("aria-label", action);
+    keep.dataset.tooltip = action;
+    restore.disabled = busy || !enabled || !previous;
+    if (previousRow) previousRow.classList.toggle("hidden", !previous || !enabled);
+    if (empty) {
+      empty.classList.toggle("hidden", Boolean(previous && enabled));
+      empty.textContent = enabled ? "No previous version yet" : "Version history is off";
+    }
     if (saved) {
       saved.textContent = savedAt ? `Saved ${new Date(savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "No saved file";
     }
     status.textContent = previous
-      ? (keep.checked ? "Previous version available" : "Saving will remove the previous version")
-      : (keep.checked ? "No previous version yet" : "History off");
+      ? (enabled ? "Previous version available" : "Saving will remove the previous version")
+      : (enabled ? "No previous version yet" : "History off");
   }
   const previouslyAbsent = history.env && !history.env.present;
   if (stackHistoryEnvPreviousLabel) {
@@ -1376,8 +1400,8 @@ function getStackModalValues() {
     compose: getComposeValue(),
     env: getEnvValue(),
     useEnv: shouldSaveStackEnv(),
-    keepCompose: Boolean(stackKeepCompose?.checked),
-    keepEnv: Boolean(stackKeepEnv?.checked),
+    keepCompose: stackHistoryEnabled(stackKeepCompose),
+    keepEnv: stackHistoryEnabled(stackKeepEnv),
   };
 }
 
@@ -1463,8 +1487,8 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         scope, name, compose_yaml: composeYml, env, use_env: useEnv,
-        keep_previous_compose: Boolean(stackKeepCompose?.checked),
-        keep_previous_env: Boolean(stackKeepEnv?.checked),
+        keep_previous_compose: stackHistoryEnabled(stackKeepCompose),
+        keep_previous_env: stackHistoryEnabled(stackKeepEnv),
       }),
     });
     if (saved?.history) setStackHistory(saved);
@@ -10983,7 +11007,7 @@ init().catch((err) => {
   statusEl.textContent = `Error: ${err.message}`;
 });
 
-stackKeepCompose?.addEventListener("change", refreshStackHistoryControls);
-stackKeepEnv?.addEventListener("change", refreshStackHistoryControls);
+stackKeepCompose?.addEventListener("click", () => toggleStackHistory(stackKeepCompose));
+stackKeepEnv?.addEventListener("click", () => toggleStackHistory(stackKeepEnv));
 stackRestoreCompose?.addEventListener("click", () => loadPreviousStackFile("compose"));
 stackRestoreEnv?.addEventListener("click", () => loadPreviousStackFile("env"));

@@ -13,7 +13,7 @@
 - Discord: include failed manual updates and summarize failed or unconfirmed automatic updates when update-result notifications are enabled. Reports identify the server, container, and operation stage when known.
 - Container stacks: show the current Compose stage in the editor and in notifications for actions started from the stack list. Redeploy distinguishes image pulling from service startup, and failures identify the last stage when available. Older agents continue to report the overall job state.
 - Container stacks: remote jobs capture Compose and `.env` when submitted. Local actions protect their existing project files from concurrent saves until completion, preserving relative paths and service environment file references.
-- Stack editor: group version controls under per-file actions, frame each editor and its save status together, and show one undoable notice for pending `.env` removal.
+- Stack editor: frame each file editor and its save status together, provide icon buttons for line wrapping and version history alongside a separate file actions menu, and show one undoable notice for pending `.env` removal.
 
 ### New features
 
