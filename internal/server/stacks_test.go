@@ -123,7 +123,7 @@ esac
 		ComposeYml: "services:\n  db:\n    image: postgres\n    env_file:\n      - .env\n",
 		Env:        "POSTGRES_DB=stack-value\n",
 		UseEnv:     true,
-	}, "")
+	}, "", nil)
 	if err != nil {
 		t.Fatalf("run compose payload: %v", err)
 	}
@@ -155,5 +155,23 @@ esac
 	})
 	if err != nil {
 		t.Fatalf("validate compose payload: %v", err)
+	}
+}
+
+func TestRedeployReportsTheFailingComposeStage(t *testing.T) {
+	for _, stage := range []string{"pull", "up"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\n[ \"$4\" != \"$FAIL_STAGE\" ] || exit 1\n"
+			if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			job := &stackJob{}
+			err := runComposeAction(t.Context(), dir, "app", "redeploy", map[string]string{"FAIL_STAGE": stage}, "", job)
+			if err == nil || !strings.Contains(err.Error(), "compose "+stage+" failed") || job.stage != stage {
+				t.Fatalf("want failure at %s, got stage %q and error %v", stage, job.stage, err)
+			}
+		})
 	}
 }

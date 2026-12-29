@@ -10,7 +10,7 @@ const functions = [
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
   "updateStackEnvDeleteButton", "openStackModal", "getStackModalValues",
-  "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
+  "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
   assert.notEqual(start, -1, `Missing application function: ${name}`);
@@ -249,4 +249,20 @@ test("Loading blocks dismissal, and a load failure allows closing without saving
   assert.equal(c.stackModalErrorEl.textContent, "Load unavailable");
   c.closeStackModal();
   assert.equal(c.stackModal.classList.contains("hidden"), true);
+});
+
+test("Redeploy shows image pulling and service startup in the editor", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal("existing");
+  c.runStackAction = async (_name, action, onProgress) => {
+    onProgress({ action });
+    assert.match(c.stackModalOperationEl.textContent, /Pulling images and redeploying/);
+    onProgress({ action, stage: "pull" });
+    assert.equal(c.stackModalOperationEl.textContent, "Pulling images");
+    onProgress({ action, stage: "up" });
+    assert.equal(c.stackModalOperationEl.textContent, "Images pulled · Starting services");
+    return false;
+  };
+  await c.runStackActionFromModal("redeploy");
+  assert.match(c.stackModalOperationEl.textContent, /Stack action failed · Images pulled · Starting services/);
 });

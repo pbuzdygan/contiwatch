@@ -41,6 +41,8 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 
 Stack actions run as background jobs polled by the UI. A second action for the same stack is rejected while one runs. Limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions.
 
+The editor and stack action notifications show the current Compose stage when available. Redeploy shows image pulling followed by service startup. If an action fails, the reported stage identifies the last Compose subcommand. Older agents may only report the overall job state.
+
 About 90 seconds before the limit, a warning offers an Extend button that adds 10 minutes. Without extension, the action stops when its timeout expires. Remote extension requires agent version `1.3.4` or newer; older agents fall back to synchronous execution without extension. See the [stack API](api.md#stacks).
 
 ## Server health check

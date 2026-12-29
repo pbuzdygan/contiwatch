@@ -1429,11 +1429,17 @@ async function runStackActionFromModal(action) {
     return;
   }
   setStackModalOperation(action, progressLabels[action] || "Running stack action…", "progress");
-  const completed = await runStackAction(name, action);
+  let lastStage = "";
+  const completed = await runStackAction(name, action, (job) => {
+    lastStage = stackJobStageLabel(job);
+    setStackModalOperation(action, lastStage || progressLabels[action] || "Running stack action…", "progress");
+  });
   if (completed) {
     setStackModalOperation("", successLabels[action] || "Stack action completed.", "success");
   } else {
-    setStackModalOperation("", "Stack action failed. Check the error notification for details.", "error");
+    setStackModalOperation("", lastStage
+      ? `Stack action failed · ${lastStage}. Check the error notification for details.`
+      : "Stack action failed. Check the error notification for details.", "error");
   }
 }
 
@@ -7974,7 +7980,7 @@ async function runImageRemove() {
   }
 }
 
-async function runStackAction(name, action) {
+async function runStackAction(name, action, onProgress) {
   if (!name || !action) return false;
   const scope = containersSelectedScope;
   if (!scope) {
@@ -8005,7 +8011,7 @@ async function runStackAction(name, action) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scope, name, action }),
     });
-    await waitForStackJob(job, name, action);
+    await waitForStackJob(job, name, action, onProgress);
     markStackStatusOverrideCompleted(name);
     await refreshStacks({ silent: true });
     const normalized = String(action || "").toLowerCase();
@@ -8046,17 +8052,45 @@ function formatDurationShort(ms) {
   return seconds === 0 ? `${minutes} min` : `${minutes} min ${seconds}s`;
 }
 
+function stackJobStageLabel(job) {
+  const labels = new Map([
+    ["pull", "Pulling images"],
+    ["up", "Starting services"],
+    ["down", "Stopping and removing services"],
+    ["restart", "Restarting services"],
+    ["start", "Starting existing services"],
+    ["stop", "Stopping services"],
+    ["kill", "Killing services"],
+    ["rm", "Removing services"],
+  ]);
+  if (job.action === "redeploy" && job.stage === "up") {
+    return "Images pulled · Starting services";
+  }
+  return labels.get(job.stage) || "";
+}
+
 /**
  * Polls a background stack job until it finishes. Shortly before the job's
  * deadline a warning toast offers to extend it; if nobody extends it the
  * server-side timeout ends the action. Throws with the job error on failure.
  */
-async function waitForStackJob(initialJob, name, action) {
+async function waitForStackJob(initialJob, name, action, onProgress) {
   const tracker = { job: initialJob, warnedDeadline: "" };
   const warningId = `stack-job-slow-${initialJob.id}`;
+  const progressId = `stack-job-progress-${initialJob.id}`;
+  let reportedStage;
   let failures = 0;
   try {
     while (tracker.job.status === "running") {
+      const stage = stackJobStageLabel(tracker.job);
+      if (stage !== reportedStage) {
+        reportedStage = stage;
+        if (onProgress) {
+          onProgress(tracker.job);
+        } else if (stage) {
+          notify({ id: progressId, type: "info", message: `Stack ${name} · ${stage}`, timeoutMs: tracker.job.remaining_ms });
+        }
+      }
       maybeWarnSlowStackJob(tracker, warningId, name, action);
       await delay(STACK_JOB_POLL_INTERVAL_MS);
       try {
@@ -8074,9 +8108,13 @@ async function waitForStackJob(initialJob, name, action) {
     }
   } finally {
     removeToast(warningId);
+    removeToast(progressId);
   }
   if (tracker.job.status !== "succeeded") {
-    throw new Error(tracker.job.error || "Stack action failed.");
+    if (onProgress) onProgress(tracker.job);
+    const stage = stackJobStageLabel(tracker.job);
+    const message = tracker.job.error || "Stack action failed.";
+    throw new Error(stage ? `${stage} · ${message}` : message);
   }
   return tracker.job;
 }

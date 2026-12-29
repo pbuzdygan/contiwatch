@@ -113,7 +113,7 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 | GET | `/api/stacks/jobs?id={job}` | Job status: `running`, `succeeded`, or `failed`, with error details where applicable. |
 | POST | `/api/stacks/jobs/extend` | Body `{"id":"{job}"}`; extend the timeout by 10 minutes, forwarded to remote agents. |
 
-Jobs include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
+Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
 
 ## Events and notifications
 

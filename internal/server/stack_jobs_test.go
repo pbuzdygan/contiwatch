@@ -199,7 +199,7 @@ func TestRunRemoteStackJobReportsAgentFailure(t *testing.T) {
 			writeJSON(w, http.StatusAccepted, stackJobView{ID: "agent-job", Status: string(stackJobRunning)})
 			return
 		}
-		writeJSON(w, http.StatusOK, stackJobView{ID: "agent-job", Status: string(stackJobFailed), Error: "compose failed: pull denied"})
+		writeJSON(w, http.StatusOK, stackJobView{ID: "agent-job", Status: string(stackJobFailed), Stage: "pull", Error: "compose failed: pull denied"})
 	}))
 	defer agent.Close()
 	s := &Server{stackJobs: newStackJobManager()}
@@ -209,6 +209,9 @@ func TestRunRemoteStackJobReportsAgentFailure(t *testing.T) {
 
 	if err == nil || err.Error() != "compose failed: pull denied" {
 		t.Fatalf("expected agent error, got %v", err)
+	}
+	if job.stage != "pull" {
+		t.Fatalf("expected failed pull stage, got %q", job.stage)
 	}
 }
 

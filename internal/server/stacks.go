@@ -458,7 +458,7 @@ func postRemoteStackAction(ctx context.Context, remote config.RemoteServer, requ
 	return nil
 }
 
-func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, stackName, action, envFile string) error {
+func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, stackName, action, envFile string, job *stackJob) error {
 	local, ok := findLocalServer(cfg.LocalServers, serverName)
 	if !ok {
 		return errors.New("local server not found")
@@ -471,10 +471,10 @@ func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, s
 	if host := dockerHostFromSocket(local.Socket); host != "" {
 		env["DOCKER_HOST"] = host
 	}
-	return runComposeAction(ctx, dir, stackName, action, env, envFile)
+	return runComposeAction(ctx, dir, stackName, action, env, envFile, job)
 }
 
-func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dockerHost string) error {
+func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dockerHost string, job *stackJob) error {
 	tempDir, err := os.MkdirTemp("", "contiwatch-stack-*")
 	if err != nil {
 		return err
@@ -495,24 +495,27 @@ func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dock
 	if dockerHost != "" {
 		env["DOCKER_HOST"] = dockerHost
 	}
-	return runComposeAction(ctx, tempDir, payload.Name, payload.Action, env, envFile)
+	return runComposeAction(ctx, tempDir, payload.Name, payload.Action, env, envFile, job)
 }
 
 // runComposeAction runs a stack action until it completes or ctx ends. The
 // context carries the whole action budget, so redeploy shares one deadline
 // across its pull and up steps.
-func runComposeAction(ctx context.Context, dir, projectName, action string, env map[string]string, envFile string) error {
+func runComposeAction(ctx context.Context, dir, projectName, action string, env map[string]string, envFile string, job *stackJob) error {
 	projectName = composeProjectName(projectName)
 
 	if action == "redeploy" {
+		job.setStage("pull")
 		if err := runComposeSingleAction(ctx, dir, projectName, "pull", env, envFile); err != nil {
 			return fmt.Errorf("compose pull failed: %w", err)
 		}
+		job.setStage("up")
 		if err := runComposeSingleAction(ctx, dir, projectName, "up", env, envFile); err != nil {
 			return fmt.Errorf("compose up failed: %w", err)
 		}
 		return nil
 	}
+	job.setStage(action)
 	return runComposeSingleAction(ctx, dir, projectName, action, env, envFile)
 }
 

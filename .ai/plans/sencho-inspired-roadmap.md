@@ -54,6 +54,8 @@ Keep scans read-only. Report the operation stage and outcome in Updates, Discord
 
 ### 2. Make stack execution traceable
 
+**Implemented first increment.** Job status includes the current or last Compose subcommand when the host reports it. The editor and stack action notifications show the pull and startup stages of redeploy. Per-image or layer progress remains a later enhancement, subject to reliable Compose output.
+
 Resolve stack identities, bind operations to a saved revision and cover interrupted two-file saves. Extend job status additively with stages and safe failure details, keeping existing polling and extension behavior. Persist minimal operation summaries so the UI can return to a job or interrupted result after refresh. Negotiate agent capabilities for added fields or behavior and keep legacy synchronous fallback. Add deep links using target and operation identifiers without embedding credentials or file contents. A controller timeout or restart should trigger reconciliation of the known agent job where possible.
 
 **Exit criteria.** A concurrent save cannot change the inputs for a job that already accepted a revision. Refresh opens the same operation. Retrying an uncertain submission cannot launch a duplicate. New and old agents display supported progress accurately. Remote disconnection and controller restart produce an explicit outcome or a recoverable record. [Stack jobs](../../internal/server/stack_jobs.go) · [Stack job tests](../../internal/server/stack_jobs_test.go) · [Accepted authentication ADR](../../docs/ADR/ADR-001-controller-authentication-boundaries.md)

@@ -52,6 +52,7 @@ const (
 // stackJobView is the wire representation of a stack job, shared by the
 // browser API and the controller-to-agent API.
 type stackJobView struct {
+	Stage       string `json:"stage,omitempty"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Action      string `json:"action"`
@@ -125,6 +126,7 @@ type stackJob struct {
 
 	mu           sync.Mutex
 	status       stackJobStatus
+	stage        string
 	err          string
 	finishedAt   time.Time
 	extendable   bool
@@ -141,6 +143,7 @@ func (j *stackJob) view(now time.Time) stackJobView {
 		Action:     j.action,
 		Scope:      j.scope,
 		Status:     string(j.status),
+		Stage:      j.stage,
 		Error:      j.err,
 		StartedAt:  j.startedAt.UTC().Format(time.RFC3339),
 		Deadline:   deadline.UTC().Format(time.RFC3339),
@@ -153,6 +156,15 @@ func (j *stackJob) view(now time.Time) stackJobView {
 		view.FinishedAt = j.finishedAt.UTC().Format(time.RFC3339)
 	}
 	return view
+}
+
+func (j *stackJob) setStage(stage string) {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	j.stage = stage
+	j.mu.Unlock()
 }
 
 func (j *stackJob) running() bool {
@@ -401,7 +413,7 @@ func (s *Server) stackActionTimeout(payload parsedStackActionRequest) time.Durat
 // can be extended end-to-end.
 func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, job *stackJob) error {
 	if s.agentMode {
-		return runComposeFromPayload(ctx, payload.stackActionRequest, agentDockerHost(cfg))
+		return runComposeFromPayload(ctx, payload.stackActionRequest, agentDockerHost(cfg), job)
 	}
 	if payload.serverType == "remote" {
 		remote, request, err := buildRemoteStackActionRequest(cfg, payload.serverName, payload.stackActionRequest)
@@ -416,7 +428,7 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 		if err != nil {
 			return err
 		}
-	} else if err := s.runLocalStackAction(ctx, cfg, payload); err != nil {
+	} else if err := s.runLocalStackAction(ctx, cfg, payload, job); err != nil {
 		return err
 	}
 	if payload.Action == "rm" {
@@ -427,7 +439,7 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 	return nil
 }
 
-func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, payload parsedStackActionRequest) error {
+func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, job *stackJob) error {
 	envFile, invalid, err := prepareEnvFileFromDisk(payload.serverName, payload.Name)
 	if err != nil {
 		return err
@@ -438,7 +450,7 @@ func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, pay
 	if len(invalid) > 0 {
 		s.addLog("warn", fmt.Sprintf("stack %s env invalid lines ignored: %s", payload.Name, strings.Join(invalid, ", ")))
 	}
-	return runComposeFromStorage(ctx, cfg, payload.serverName, payload.Name, payload.Action, envFile)
+	return runComposeFromStorage(ctx, cfg, payload.serverName, payload.Name, payload.Action, envFile, job)
 }
 
 // runRemoteStackJob starts the action as a job on the agent and polls it until
@@ -458,12 +470,13 @@ func (s *Server) runRemoteStackJob(ctx context.Context, job *stackJob, remote co
 	job.setRemoteExtender(func(extendCtx context.Context) error {
 		return extendRemoteStackJob(extendCtx, remote, started.ID)
 	})
-	return pollRemoteStackJob(ctx, remote, started.ID)
+	job.setStage(started.Stage)
+	return pollRemoteStackJob(ctx, remote, started.ID, job)
 }
 
 // pollRemoteStackJob tolerates transient status failures because slow agents
 // may stall while busy; the controller-side deadline bounds the wait.
-func pollRemoteStackJob(ctx context.Context, remote config.RemoteServer, id string) error {
+func pollRemoteStackJob(ctx context.Context, remote config.RemoteServer, id string, job *stackJob) error {
 	ticker := time.NewTicker(stackJobPollInterval)
 	defer ticker.Stop()
 	var lastErr error
@@ -488,6 +501,7 @@ func pollRemoteStackJob(ctx context.Context, remote config.RemoteServer, id stri
 			continue
 		}
 		lastErr = nil
+		job.setStage(view.Stage)
 		switch stackJobStatus(view.Status) {
 		case stackJobSucceeded:
 			return nil
