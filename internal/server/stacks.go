@@ -45,20 +45,24 @@ type stacksResponse struct {
 }
 
 type stackDetailResponse struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	HasEnv     bool   `json:"has_env"`
-	UpdatedAt  string `json:"updated_at"`
+	Scope        string            `json:"scope"`
+	Name         string            `json:"name"`
+	ComposeYml   string            `json:"compose_yaml"`
+	Env          string            `json:"env"`
+	HasEnv       bool              `json:"has_env"`
+	UpdatedAt    string            `json:"updated_at"`
+	EnvUpdatedAt string            `json:"env_updated_at,omitempty"`
+	History      *stackFileHistory `json:"history,omitempty"`
 }
 
 type stackSaveRequest struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	UseEnv     bool   `json:"use_env"`
+	Scope               string `json:"scope"`
+	Name                string `json:"name"`
+	ComposeYml          string `json:"compose_yaml"`
+	Env                 string `json:"env"`
+	UseEnv              bool   `json:"use_env"`
+	KeepPreviousCompose *bool  `json:"keep_previous_compose,omitempty"`
+	KeepPreviousEnv     *bool  `json:"keep_previous_env,omitempty"`
 }
 
 type stackActionRequest struct {
@@ -158,11 +162,20 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, err := loadStackDetail(serverName, name)
+	root, err := openStackRoot(serverName, name, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	defer root.Close()
+	s.stackEditorMu.RLock()
+	detail, err := loadStackEditorDetail(root, name)
+	s.stackEditorMu.RUnlock()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	detail.Scope = scope
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -220,15 +233,28 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if err := saveStackFiles(serverName, payload.Name, payload.ComposeYml, payload.Env, payload.UseEnv); err != nil {
+	if len(payload.ComposeYml) > stackFileLimit || (payload.UseEnv && len(payload.Env) > stackFileLimit) {
+		writeError(w, http.StatusBadRequest, errors.New("stack file exceeds the 4 MiB limit"))
+		return
+	}
+	root, err := openStackRoot(serverName, payload.Name, true)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"name":     payload.Name,
-		"saved_at": time.Now().Format(time.RFC3339),
-		"server":   serverName,
-		"scope":    payload.Scope,
+	defer root.Close()
+	s.stackEditorMu.Lock()
+	detail, err := saveStackEditorFiles(root, payload)
+	s.stackEditorMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": payload.Name, "saved_at": time.Now().Format(time.RFC3339),
+		"server": serverName, "scope": payload.Scope,
+		"updated_at": detail.UpdatedAt, "env_updated_at": detail.EnvUpdatedAt, "history": detail.History,
 	})
 }
 

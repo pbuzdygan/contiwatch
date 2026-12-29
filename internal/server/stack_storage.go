@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
 	"contiwatch/internal/config"
 )
@@ -40,6 +39,10 @@ func openStackRoot(serverName, stackName string, create bool) (*os.Root, error) 
 }
 
 func readStackFile(root *os.Root, name string) ([]byte, error) {
+	return readPrivateStackFile(root, name, stackFileLimit)
+}
+
+func readPrivateStackFile(root *os.Root, name string, limit int64) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -62,12 +65,12 @@ func readStackFile(root *os.Root, name string) ([]byte, error) {
 	if err := file.Chmod(0o600); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(file, stackFileLimit+1))
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > stackFileLimit {
-		return nil, errors.New("stack file exceeds the 4 MiB limit")
+	if int64(len(data)) > limit {
+		return nil, errors.New("stack file exceeds its storage limit")
 	}
 	return data, nil
 }
@@ -97,34 +100,8 @@ func loadStackDetailFromRoot(root *os.Root, stackName string) (stackDetailRespon
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return stackDetailResponse{}, err
 	}
-	if info, err := root.Stat("docker-compose.yml"); err == nil {
-		detail.UpdatedAt = info.ModTime().Format(time.RFC3339)
-	}
+	setStackFileDates(root, &detail)
 	return detail, nil
-}
-
-func saveStackFiles(serverName, stackName, composeYml, env string, useEnv bool) error {
-	if len(composeYml) > stackFileLimit || (useEnv && len(env) > stackFileLimit) {
-		return errors.New("stack file exceeds the 4 MiB limit")
-	}
-	root, err := openStackRoot(serverName, stackName, true)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if err := root.Chmod(".", 0o700); err != nil {
-		return err
-	}
-	if err := writePrivateFileInRoot(root, "docker-compose.yml", []byte(composeYml)); err != nil {
-		return err
-	}
-	if useEnv {
-		return writePrivateFileInRoot(root, ".env", []byte(env))
-	}
-	if err := root.Remove(".env"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 func writePrivateFileAtomically(path string, data []byte) error {
@@ -140,6 +117,10 @@ func writePrivateFileInRoot(root *os.Root, name string, data []byte) error {
 	if len(data) > stackFileLimit {
 		return errors.New("stack file exceeds the 4 MiB limit")
 	}
+	return replacePrivateStackFile(root, name, data)
+}
+
+func replacePrivateStackFile(root *os.Root, name string, data []byte) error {
 	token, err := generateToken(16)
 	if err != nil {
 		return err

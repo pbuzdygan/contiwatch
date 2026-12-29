@@ -9,7 +9,7 @@ const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
-  "updateStackEnvDeleteButton", "openStackModal", "getStackModalValues",
+  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
@@ -42,7 +42,7 @@ function fixture() {
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
-    stackModalActionInProgress: "", stackModalSavedValues: null,
+    stackModalActionInProgress: "", stackModalSavedValues: null, stackHistoryDetail: {},
     composeEditor: null, envEditor: null,
     isValidStackName: (name) => /^[A-Za-z0-9_-]+$/.test(name),
     showToast() {}, notify() {}, refreshStacks: async () => {},
@@ -64,7 +64,8 @@ function fixture() {
     "stackModalSaveIcon", "stackModalComposeUp", "stackModalComposeDown", "stackModalRedeploy",
     "stackModalRestart", "stackNameRow", "stackNameInput", "stackComposeInput", "stackEnvInput",
     "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackViewSplitBtn",
-    "stackViewComposeBtn", "stackViewEnvBtn",
+    "stackViewComposeBtn", "stackViewEnvBtn", "stackKeepCompose", "stackKeepEnv",
+    "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
   ]) context[name] = element();
   vm.createContext(context);
   vm.runInContext(functions, context);
@@ -265,4 +266,37 @@ test("Redeploy shows image pulling and service startup in the editor", async () 
   };
   await c.runStackActionFromModal("redeploy");
   assert.match(c.stackModalOperationEl.textContent, /Stack action failed · Images pulled · Starting services/);
+});
+
+test("Loading previous .env edits the draft without saving or deploying", async () => {
+  const { context: c, requests, persisted } = fixture();
+  await c.openStackModal("existing");
+  c.setStackHistory({ history: {
+    keep_env: true,
+    env: { present: true, content: "KEY=previous" },
+  } });
+  c.stackModalSavedValues = c.getStackModalValues();
+  requests.length = 0;
+  c.loadPreviousStackFile("env");
+  assert.deepEqual(requests, []);
+  assert.equal(persisted().env, "KEY=old");
+  assert.equal(c.getEnvValue(), "KEY=previous");
+  assert.equal(c.getStackModalChangedFields().join(), ".env");
+});
+
+test("History switches are saved independently and mark the editor dirty", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal("existing");
+  c.stackKeepEnv.checked = true;
+  c.refreshStackHistoryControls();
+  assert.equal(c.getStackModalChangedFields().join(), ".env version history");
+  c.fetchJSON = async (url, options) => {
+    if (url === "/api/stacks/validate") return { valid: true };
+    const body = JSON.parse(options.body);
+    assert.equal(body.keep_previous_compose, false);
+    assert.equal(body.keep_previous_env, true);
+    return { history: { keep_compose: false, keep_env: true } };
+  };
+  assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), true);
+  assert.equal(c.getStackModalChangedFields().length, 0);
 });

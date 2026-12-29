@@ -72,6 +72,7 @@ type Server struct {
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
 	stackFilesInUse       sync.Map
+	stackEditorMu         sync.RWMutex
 	streamMu              sync.Mutex
 	activeStreams         int
 

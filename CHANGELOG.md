@@ -14,6 +14,10 @@
 - Container stacks: show the current Compose stage in the editor and in notifications for actions started from the stack list. Redeploy distinguishes image pulling from service startup, and failures identify the last stage when available. Older agents continue to report the overall job state.
 - Container stacks: remote jobs capture Compose and `.env` when submitted. Local actions protect their existing project files from concurrent saves until completion, preserving relative paths and service environment file references.
 
+### New features
+
+- Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.
+
 ## v1.3.6
 
 ### Bug fixes

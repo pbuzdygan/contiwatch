@@ -37,6 +37,12 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 - **Redeploy** runs `docker compose pull` followed by `docker compose up -d`; it does not force recreation of unchanged containers.
 - **Restart stack** runs `docker compose restart` for existing containers. Restart does not apply changed service settings or environment variables to those containers; use Compose up or Redeploy to apply such changes.
 
+### Previous file versions
+
+Each stack can retain one previous Compose file and one previous `.env` independently. Both options are off by default. Change the **Keep previous** checkboxes in the editor and click **Save** to apply the settings. A successful save updates the previous version only for an enabled file whose contents or presence changed. Disabling an option and saving removes that file's previous version from Contiwatch. Backups have their own retention.
+
+**Load previous** loads that file into the editor as an unsaved change. Review it and click **Save** to store it, then use **Compose up** to apply it to the stack. The timestamps beside the controls show when each current file was written. An older `.env` can still contain previously used credentials, so enable its history only where that is intended.
+
 ### Background actions and timeouts
 
 Stack actions run as background jobs polled by the UI. A second action for the same stack is rejected while one runs. Limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions.

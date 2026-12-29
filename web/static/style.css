@@ -6034,3 +6034,33 @@ input::placeholder {
     padding: var(--s-4);
   }
 }
+
+.stack-file-history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  margin-block: 0.35rem;
+}
+
+.stack-file-history label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.stack-file-history small {
+  flex-basis: 100%;
+}
+
+.stack-file-history input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  accent-color: var(--color-primary);
+}
+
+.stack-file-history input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

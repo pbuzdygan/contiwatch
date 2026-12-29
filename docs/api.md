@@ -115,6 +115,8 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 
 Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
 
+Stack detail includes per-file save times (`updated_at` and optional `env_updated_at`) and a `history` object with independent `keep_compose` and `keep_env` flags. A previous file, where present, is represented by `compose` or `env` with `content` and `present`. For `.env`, a previous entry with `present: false` represents an absent file. The save endpoint accepts optional `keep_previous_compose` and `keep_previous_env` booleans. Omitted flags preserve existing settings. Saving with a flag set to false clears that file's previous version. Stack detail and save responses containing file history use `Cache-Control: no-store`.
+
 Remote jobs capture the stored Compose and optional `.env` files before acceptance. A save for the same project can return `409` while files are being captured, during a local action, or during a stack removal. The original controller/agent request shape is retained.
 
 ## Events and notifications

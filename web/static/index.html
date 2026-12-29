@@ -1377,6 +1377,11 @@
 	                <label for="stack-compose-input">docker-compose.yml</label>
 	                <button id="stack-compose-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
 	              </div>
+	              <div class="stack-file-history">
+	                <label><input id="stack-keep-compose" type="checkbox"> Keep previous Compose</label>
+	                <button id="stack-restore-compose" class="secondary btn-small" type="button" disabled>Load previous Compose</button>
+	                <small id="stack-history-compose-status"></small>
+	              </div>
 	              <div id="stack-compose-editor" class="stack-editor"></div>
 	              <textarea id="stack-compose-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="services:"></textarea>
 	            </div>
@@ -1391,6 +1396,11 @@
                     <button id="stack-env-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
                     <button id="stack-env-delete" class="secondary btn-small btn-danger-soft" type="button">Delete .env</button>
                   </div>
+                </div>
+                <div class="stack-file-history">
+                  <label><input id="stack-keep-env" type="checkbox"> Keep previous .env</label>
+                  <button id="stack-restore-env" class="secondary btn-small" type="button" disabled>Load previous .env</button>
+                  <small id="stack-history-env-status"></small>
                 </div>
                 <div id="stack-env-editor" class="stack-editor"></div>
                 <textarea id="stack-env-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="KEY=value"></textarea>

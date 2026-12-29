@@ -274,6 +274,13 @@ const stackComposeWrapBtn = document.getElementById("stack-compose-wrap");
 const stackEnvWrapBtn = document.getElementById("stack-env-wrap");
 const stackEnvDeleteBtn = document.getElementById("stack-env-delete");
 const stackModalErrorEl = document.getElementById("stack-modal-error");
+const stackKeepCompose = document.getElementById("stack-keep-compose");
+const stackKeepEnv = document.getElementById("stack-keep-env");
+const stackRestoreCompose = document.getElementById("stack-restore-compose");
+const stackRestoreEnv = document.getElementById("stack-restore-env");
+const stackHistoryComposeStatus = document.getElementById("stack-history-compose-status");
+const stackHistoryEnvStatus = document.getElementById("stack-history-env-status");
+let stackHistoryDetail = {};
 const stackModalOperationEl = document.getElementById("stack-modal-operation");
 
 let currentScanController = null;
@@ -1182,6 +1189,7 @@ function updateStackModalBusyState() {
     if (typeof editor.setReadOnly === "function") editor.setReadOnly(isBusy || stackModalLoadFailed);
   });
   updateStackEnvDeleteButton();
+  refreshStackHistoryControls();
   [
     [stackModalComposeUp, "up"],
     [stackModalComposeDown, "down"],
@@ -1228,6 +1236,54 @@ function toggleEditorWrap(editor, button) {
   button.textContent = next ? "No wrap" : "Wrap lines";
 }
 
+function setStackHistory(detail = {}) {
+  stackHistoryDetail = detail;
+  if (stackKeepCompose) stackKeepCompose.checked = Boolean(detail.history?.keep_compose);
+  if (stackKeepEnv) stackKeepEnv.checked = Boolean(detail.history?.keep_env);
+  refreshStackHistoryControls();
+}
+
+function refreshStackHistoryControls() {
+  const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
+  const history = stackHistoryDetail.history || {};
+  const controls = [
+    [stackKeepCompose, stackRestoreCompose, stackHistoryComposeStatus, history.compose, stackHistoryDetail.updated_at],
+    [stackKeepEnv, stackRestoreEnv, stackHistoryEnvStatus, history.env, stackHistoryDetail.env_updated_at],
+  ];
+  for (const [keep, restore, status, previous, savedAt] of controls) {
+    if (!keep || !restore || !status) continue;
+    keep.disabled = busy;
+    restore.disabled = busy || !keep.checked || !previous;
+    if (restore === stackRestoreEnv) {
+      restore.textContent = previous && !previous.present ? "Stage .env removal" : "Load previous .env";
+    }
+    const saved = savedAt ? `Saved ${new Date(savedAt).toLocaleString()}` : "No saved file";
+    const availability = previous
+      ? (keep.checked ? "Previous version available" : "Saving will remove the previous version")
+      : (keep.checked ? "No previous version yet" : "");
+    status.textContent = [saved, availability].filter(Boolean).join(" · ");
+  }
+}
+
+function loadPreviousStackFile(file) {
+  const previous = stackHistoryDetail.history?.[file];
+  const button = file === "env" ? stackRestoreEnv : stackRestoreCompose;
+  if (!previous || !button || button.disabled) return;
+  if (file === "env") {
+    if (previous.present) {
+      setEnvValue(previous.content);
+      stackEnvExists = true;
+    }
+    stackEnvDeletePending = !previous.present;
+    stackEnvDeleteConfirming = false;
+    updateStackEnvDeleteButton();
+  } else {
+    setComposeValue(previous.content);
+    if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
+  }
+  clearStackModalError();
+}
+
 async function openStackModal(name = "") {
   if (!stackModal) return;
   const scope = containersSelectedScope;
@@ -1248,6 +1304,7 @@ async function openStackModal(name = "") {
   }
   setComposeValue("");
   setEnvValue("");
+  setStackHistory();
   stackEnvExists = false;
   stackEnvDeletePending = false;
   stackEnvDeleteConfirming = false;
@@ -1267,6 +1324,7 @@ async function openStackModal(name = "") {
         setComposeValue(payload.compose_yaml || "");
         setEnvValue(payload.env || "");
         stackEnvExists = Boolean(payload.has_env);
+        setStackHistory(payload);
         stackModalSavedValues = getStackModalValues();
         updateStackEnvDeleteButton();
         if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
@@ -1290,6 +1348,8 @@ function getStackModalValues() {
     compose: getComposeValue(),
     env: getEnvValue(),
     useEnv: shouldSaveStackEnv(),
+    keepCompose: Boolean(stackKeepCompose?.checked),
+    keepEnv: Boolean(stackKeepEnv?.checked),
   };
 }
 
@@ -1300,6 +1360,8 @@ function getStackModalChangedFields() {
   if (current.name !== stackModalSavedValues.name) fields.push("Name");
   if (current.compose !== stackModalSavedValues.compose) fields.push("Compose (docker-compose.yml)");
   if (current.env !== stackModalSavedValues.env || current.useEnv !== stackModalSavedValues.useEnv) fields.push(".env");
+  if (current.keepCompose !== stackModalSavedValues.keepCompose) fields.push("Compose version history");
+  if (current.keepEnv !== stackModalSavedValues.keepEnv) fields.push(".env version history");
   return fields;
 }
 
@@ -1368,11 +1430,16 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
       showStackModalError(message);
       return false;
     }
-    await fetchJSON("/api/stacks/save", {
+    const saved = await fetchJSON("/api/stacks/save", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scope, name, compose_yaml: composeYml, env, use_env: useEnv }),
+      body: JSON.stringify({
+        scope, name, compose_yaml: composeYml, env, use_env: useEnv,
+        keep_previous_compose: Boolean(stackKeepCompose?.checked),
+        keep_previous_env: Boolean(stackKeepEnv?.checked),
+      }),
     });
+    if (saved?.history) setStackHistory(saved);
     stackEnvExists = useEnv;
     if (stackEnvDeletePending) setEnvValue("");
     stackEnvDeletePending = false;
@@ -10870,3 +10937,8 @@ async function init() {
 init().catch((err) => {
   statusEl.textContent = `Error: ${err.message}`;
 });
+
+stackKeepCompose?.addEventListener("change", refreshStackHistoryControls);
+stackKeepEnv?.addEventListener("change", refreshStackHistoryControls);
+stackRestoreCompose?.addEventListener("click", () => loadPreviousStackFile("compose"));
+stackRestoreEnv?.addEventListener("click", () => loadPreviousStackFile("env"));
