@@ -1371,41 +1371,78 @@
 		            </button>
 	          </div>
 	          <div id="stack-modal-operation" class="stack-modal-operation hidden" role="status" aria-live="polite"></div>
-	          <div class="stack-editor-grid">
-	            <div class="stack-editor-main">
-	              <div class="stack-editor-heading">
-	                <label for="stack-compose-input">docker-compose.yml</label>
-	                <button id="stack-compose-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
-	              </div>
-	              <div class="stack-file-history">
-	                <label><input id="stack-keep-compose" type="checkbox"> Keep previous Compose</label>
-	                <button id="stack-restore-compose" class="secondary btn-small" type="button" disabled>Load previous Compose</button>
-	                <small id="stack-history-compose-status"></small>
-	              </div>
-	              <div id="stack-compose-editor" class="stack-editor"></div>
-	              <textarea id="stack-compose-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="services:"></textarea>
-	            </div>
-            <div class="stack-editor-env">
-              <div class="stack-env-label">
-                <div class="stack-editor-heading">
-                  <div class="stack-editor-title-group">
-                    <label for="stack-env-input">.env</label>
-                    <span title="Loaded automatically for Compose interpolation; env_file is only needed to pass variables into a container.">Used for ${VAR}; env_file is optional</span>
-                  </div>
-                  <div class="stack-editor-heading-actions">
-                    <button id="stack-env-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
-                    <button id="stack-env-delete" class="secondary btn-small btn-danger-soft" type="button">Delete .env</button>
-                  </div>
+          <div class="stack-editor-grid">
+            <section class="stack-editor-main stack-file-panel" aria-label="Compose file">
+              <div class="stack-editor-heading">
+                <label for="stack-compose-input">docker-compose.yml</label>
+                <div class="stack-editor-heading-actions">
+                  <button id="stack-compose-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
+                  <details id="stack-compose-file-actions" class="stack-file-actions">
+                    <summary class="secondary btn-small" aria-label="Compose file actions">
+                      <span class="icon-action icon-file-settings" aria-hidden="true"></span>
+                      File actions
+                      <span class="icon-action icon-chevron-down" aria-hidden="true"></span>
+                    </summary>
+                    <div class="stack-file-menu">
+                      <label><input id="stack-keep-compose" type="checkbox"> Keep one previous version</label>
+                      <div id="stack-history-compose-previous" class="stack-file-previous hidden">
+                        <span>Previous version</span>
+                        <button id="stack-restore-compose" class="secondary btn-small" type="button" disabled>
+                          <span class="icon-action icon-arrow-back-up-double" aria-hidden="true"></span> Load as draft
+                        </button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-                <div class="stack-file-history">
-                  <label><input id="stack-keep-env" type="checkbox"> Keep previous .env</label>
-                  <button id="stack-restore-env" class="secondary btn-small" type="button" disabled>Load previous .env</button>
-                  <small id="stack-history-env-status"></small>
-                </div>
-                <div id="stack-env-editor" class="stack-editor"></div>
-                <textarea id="stack-env-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="KEY=value"></textarea>
               </div>
-            </div>
+              <div id="stack-compose-editor" class="stack-editor"></div>
+              <textarea id="stack-compose-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="services:"></textarea>
+              <div class="stack-file-footer">
+                <small id="stack-history-compose-saved"></small>
+                <small id="stack-history-compose-status"></small>
+              </div>
+            </section>
+            <section class="stack-editor-env stack-file-panel" aria-label="Environment file">
+              <div class="stack-editor-heading">
+                <label for="stack-env-input">.env</label>
+                <div class="stack-editor-heading-actions">
+                  <button id="stack-env-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
+                  <details id="stack-env-file-actions" class="stack-file-actions">
+                    <summary class="secondary btn-small" aria-label="Environment file actions">
+                      <span class="icon-action icon-file-settings" aria-hidden="true"></span>
+                      File actions
+                      <span class="icon-action icon-chevron-down" aria-hidden="true"></span>
+                    </summary>
+                    <div class="stack-file-menu">
+                      <label><input id="stack-keep-env" type="checkbox"> Keep one previous version</label>
+                      <div id="stack-history-env-previous" class="stack-file-previous hidden">
+                        <span id="stack-history-env-previous-label">Previous version</span>
+                        <button id="stack-restore-env" class="secondary btn-small" type="button" disabled>
+                          <span class="icon-action icon-arrow-back-up-double" aria-hidden="true"></span>
+                          <span id="stack-restore-env-label">Load as draft</span>
+                        </button>
+                      </div>
+                      <div class="stack-file-menu-danger">
+                        <button id="stack-env-delete" class="secondary btn-small btn-danger-soft" type="button">
+                          <span class="icon-action icon-trash" aria-hidden="true"></span>
+                          <span id="stack-env-delete-label">Remove .env</span>
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+              <div id="stack-env-removal" class="stack-file-removal hidden">
+                <span role="status">.env will be removed on Save.</span>
+                <button id="stack-env-undo" class="secondary btn-small" type="button">Undo</button>
+              </div>
+              <div id="stack-env-editor" class="stack-editor"></div>
+              <textarea id="stack-env-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="KEY=value"></textarea>
+              <div class="stack-file-footer">
+                <small id="stack-history-env-saved"></small>
+                <small id="stack-history-env-status"></small>
+              </div>
+            </section>
           </div>
           <div id="stack-modal-error" class="stack-modal-error hidden" role="alert"></div>
           <div class="settings-actions">

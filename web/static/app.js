@@ -274,6 +274,17 @@ const stackComposeWrapBtn = document.getElementById("stack-compose-wrap");
 const stackEnvWrapBtn = document.getElementById("stack-env-wrap");
 const stackEnvDeleteBtn = document.getElementById("stack-env-delete");
 const stackModalErrorEl = document.getElementById("stack-modal-error");
+const stackComposeFileActions = document.getElementById("stack-compose-file-actions");
+const stackEnvFileActions = document.getElementById("stack-env-file-actions");
+const stackEnvDeleteLabel = document.getElementById("stack-env-delete-label");
+const stackEnvRemoval = document.getElementById("stack-env-removal");
+const stackEnvUndo = document.getElementById("stack-env-undo");
+const stackRestoreEnvLabel = document.getElementById("stack-restore-env-label");
+const stackHistoryEnvPreviousLabel = document.getElementById("stack-history-env-previous-label");
+const stackHistoryComposePrevious = document.getElementById("stack-history-compose-previous");
+const stackHistoryEnvPrevious = document.getElementById("stack-history-env-previous");
+const stackHistoryComposeSaved = document.getElementById("stack-history-compose-saved");
+const stackHistoryEnvSaved = document.getElementById("stack-history-env-saved");
 const stackKeepCompose = document.getElementById("stack-keep-compose");
 const stackKeepEnv = document.getElementById("stack-keep-env");
 const stackRestoreCompose = document.getElementById("stack-restore-compose");
@@ -1152,6 +1163,7 @@ function shouldSaveStackEnv() {
 function setStackEditorView(view) {
   const next = ["split", "compose", "env"].includes(view) ? view : "split";
   stackEditorView = next;
+  closeStackFileActions();
   if (stackModal) stackModal.dataset.editorView = next;
   [
     [stackViewSplitBtn, "split"],
@@ -1213,18 +1225,15 @@ function setStackModalOperation(action, message, variant = "") {
 }
 
 function updateStackEnvDeleteButton() {
+  const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
+  if (stackEnvRemoval) stackEnvRemoval.classList.toggle("hidden", !stackEnvDeletePending);
+  if (stackEnvUndo) stackEnvUndo.disabled = busy || !stackEnvDeletePending;
   if (!stackEnvDeleteBtn) return;
-  stackEnvDeleteBtn.disabled = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress)
-    || (!stackEnvExists && getEnvValue().trim() === "");
-  if (stackEnvDeletePending) {
-    stackEnvDeleteBtn.textContent = "Undo deletion";
-    stackEnvDeleteBtn.classList.add("is-active");
-    stackEnvDeleteBtn.classList.remove("is-confirming");
-    return;
+  stackEnvDeleteBtn.disabled = busy || stackEnvDeletePending || (!stackEnvExists && getEnvValue().trim() === "");
+  if (stackEnvDeleteLabel) {
+    stackEnvDeleteLabel.textContent = stackEnvDeleteConfirming ? "Confirm removal" : "Remove .env";
   }
-  stackEnvDeleteBtn.textContent = stackEnvDeleteConfirming ? "Confirm delete" : "Delete .env";
   stackEnvDeleteBtn.classList.toggle("is-confirming", stackEnvDeleteConfirming);
-  stackEnvDeleteBtn.classList.remove("is-active");
 }
 
 function toggleEditorWrap(editor, button) {
@@ -1247,21 +1256,39 @@ function refreshStackHistoryControls() {
   const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
   const history = stackHistoryDetail.history || {};
   const controls = [
-    [stackKeepCompose, stackRestoreCompose, stackHistoryComposeStatus, history.compose, stackHistoryDetail.updated_at],
-    [stackKeepEnv, stackRestoreEnv, stackHistoryEnvStatus, history.env, stackHistoryDetail.env_updated_at],
+    [stackKeepCompose, stackRestoreCompose, stackHistoryComposePrevious, stackHistoryComposeSaved,
+      stackHistoryComposeStatus, history.compose, stackHistoryDetail.updated_at],
+    [stackKeepEnv, stackRestoreEnv, stackHistoryEnvPrevious, stackHistoryEnvSaved,
+      stackHistoryEnvStatus, history.env, stackHistoryDetail.env_updated_at],
   ];
-  for (const [keep, restore, status, previous, savedAt] of controls) {
+  for (const [keep, restore, previousRow, saved, status, previous, savedAt] of controls) {
     if (!keep || !restore || !status) continue;
     keep.disabled = busy;
     restore.disabled = busy || !keep.checked || !previous;
-    if (restore === stackRestoreEnv) {
-      restore.textContent = previous && !previous.present ? "Stage .env removal" : "Load previous .env";
+    if (previousRow) previousRow.classList.toggle("hidden", !previous || !keep.checked);
+    if (saved) {
+      saved.textContent = savedAt ? `Saved ${new Date(savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "No saved file";
     }
-    const saved = savedAt ? `Saved ${new Date(savedAt).toLocaleString()}` : "No saved file";
-    const availability = previous
+    status.textContent = previous
       ? (keep.checked ? "Previous version available" : "Saving will remove the previous version")
-      : (keep.checked ? "No previous version yet" : "");
-    status.textContent = [saved, availability].filter(Boolean).join(" · ");
+      : (keep.checked ? "No previous version yet" : "History off");
+  }
+  const previouslyAbsent = history.env && !history.env.present;
+  if (stackHistoryEnvPreviousLabel) {
+    stackHistoryEnvPreviousLabel.textContent = previouslyAbsent ? "Previous version · No .env file" : "Previous version";
+  }
+  if (stackRestoreEnvLabel) stackRestoreEnvLabel.textContent = previouslyAbsent ? "Use this version" : "Load as draft";
+}
+
+function closeStackFileActions(activeMenu, focus = false) {
+  for (const menu of [stackComposeFileActions, stackEnvFileActions]) {
+    if (!menu?.open || menu === activeMenu) continue;
+    menu.open = false;
+    if (menu === stackEnvFileActions) {
+      stackEnvDeleteConfirming = false;
+      updateStackEnvDeleteButton();
+    }
+    if (focus) menu.querySelector("summary")?.focus();
   }
 }
 
@@ -1281,6 +1308,7 @@ function loadPreviousStackFile(file) {
     setComposeValue(previous.content);
     if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
   }
+  closeStackFileActions(null, true);
   clearStackModalError();
 }
 
@@ -9990,19 +10018,32 @@ if (stackViewComposeBtn) stackViewComposeBtn.addEventListener("click", () => set
 if (stackViewEnvBtn) stackViewEnvBtn.addEventListener("click", () => setStackEditorView("env"));
 if (stackComposeWrapBtn) stackComposeWrapBtn.addEventListener("click", () => toggleEditorWrap(composeEditor, stackComposeWrapBtn));
 if (stackEnvWrapBtn) stackEnvWrapBtn.addEventListener("click", () => toggleEditorWrap(envEditor, stackEnvWrapBtn));
-if (stackEnvDeleteBtn) {
-  stackEnvDeleteBtn.addEventListener("click", () => {
-    if (stackEnvDeletePending) {
-      stackEnvDeletePending = false;
-      stackEnvDeleteConfirming = false;
-    } else if (stackEnvDeleteConfirming) {
-      stackEnvDeletePending = true;
-      stackEnvDeleteConfirming = false;
-    } else {
-      stackEnvDeleteConfirming = true;
-    }
-    updateStackEnvDeleteButton();
+stackEnvDeleteBtn?.addEventListener("click", () => {
+  if (stackEnvDeleteConfirming) {
+    stackEnvDeletePending = true;
+    stackEnvDeleteConfirming = false;
+    closeStackFileActions(null, true);
     if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
+  } else {
+    stackEnvDeleteConfirming = true;
+  }
+  updateStackEnvDeleteButton();
+});
+stackEnvUndo?.addEventListener("click", () => {
+  stackEnvDeletePending = false;
+  updateStackEnvDeleteButton();
+  stackEnvFileActions?.querySelector("summary")?.focus();
+  if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
+});
+stackModal?.addEventListener("click", (event) => {
+  closeStackFileActions(event.target.closest(".stack-file-actions"));
+});
+for (const menu of [stackComposeFileActions, stackEnvFileActions]) {
+  menu?.addEventListener("toggle", () => {
+    if (!menu.open && menu === stackEnvFileActions) {
+      stackEnvDeleteConfirming = false;
+      updateStackEnvDeleteButton();
+    }
   });
 }
 if (stackComposeInput) {
@@ -10826,6 +10867,10 @@ async function init() {
       closeRemoteModal();
     }
     if (event.key === "Escape" && stackModal && !stackModal.classList.contains("hidden")) {
+      if (stackComposeFileActions?.open || stackEnvFileActions?.open) {
+        closeStackFileActions(null, true);
+        return;
+      }
       closeStackModal();
     }
   });

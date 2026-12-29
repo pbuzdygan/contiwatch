@@ -9,7 +9,7 @@ const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
-  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
+  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "setStackHistory", "loadPreviousStackFile", "closeStackFileActions", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
@@ -66,6 +66,9 @@ function fixture() {
     "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackViewSplitBtn",
     "stackViewComposeBtn", "stackViewEnvBtn", "stackKeepCompose", "stackKeepEnv",
     "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
+    "stackComposeFileActions", "stackEnvFileActions", "stackEnvDeleteLabel", "stackEnvRemoval", "stackEnvUndo",
+    "stackRestoreEnvLabel", "stackHistoryEnvPreviousLabel", "stackHistoryComposePrevious", "stackHistoryEnvPrevious",
+    "stackHistoryComposeSaved", "stackHistoryEnvSaved",
   ]) context[name] = element();
   vm.createContext(context);
   vm.runInContext(functions, context);
@@ -299,4 +302,20 @@ test("History switches are saved independently and mark the editor dirty", async
   };
   assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), true);
   assert.equal(c.getStackModalChangedFields().length, 0);
+});
+
+test("Previous absence marks .env for removal on Save without clearing the draft", async () => {
+  const { context: c, requests, persisted } = fixture();
+  await c.openStackModal("existing");
+  c.setStackHistory({ history: { keep_env: true, env: { present: false, content: "" } } });
+  assert.equal(c.stackRestoreEnvLabel.textContent, "Use this version");
+  assert.match(c.stackHistoryEnvPreviousLabel.textContent, /No .env file/);
+  requests.length = 0;
+  c.loadPreviousStackFile("env");
+  assert.deepEqual(requests, []);
+  assert.equal(c.getEnvValue(), "KEY=old");
+  assert.equal(c.shouldSaveStackEnv(), false);
+  assert.equal(c.stackEnvRemoval.classList.contains("hidden"), false);
+  assert.equal(c.stackEnvUndo.disabled, false);
+  assert.equal(persisted().has_env, true);
 });
