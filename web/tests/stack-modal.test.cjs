@@ -9,7 +9,7 @@ const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
-  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "closeStackFileActions", "openStackModal", "getStackModalValues",
+  "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
@@ -41,7 +41,7 @@ function fixture() {
   let persisted = { compose_yaml: "services:\n  app:\n    image: example:v1", env: "KEY=old", has_env: true };
   const context = {
     document: { activeElement: null },
-    window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn() },
+    window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn(), confirm: () => assert.fail("Unexpected confirmation") },
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
@@ -69,9 +69,7 @@ function fixture() {
     "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackViewSplitBtn",
     "stackViewComposeBtn", "stackViewEnvBtn", "stackKeepCompose", "stackKeepEnv",
     "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
-    "stackComposeFileActions", "stackEnvFileActions", "stackEnvDeleteLabel", "stackEnvRemoval", "stackEnvUndo",
-    "stackRestoreEnvLabel", "stackHistoryEnvPreviousLabel", "stackHistoryComposePrevious", "stackHistoryEnvPrevious",
-    "stackHistoryComposeSaved", "stackHistoryEnvSaved", "stackHistoryComposeEmpty", "stackHistoryEnvEmpty",
+    "stackEnvDeleteIcon", "stackEnvRemoval", "stackEnvUndo", "stackHistoryComposeSaved", "stackHistoryEnvSaved",
   ]) context[name] = element();
   vm.createContext(context);
   vm.runInContext(functions, context);
@@ -315,8 +313,7 @@ test("Previous absence marks .env for removal on Save without clearing the draft
   const { context: c, requests, persisted } = fixture();
   await c.openStackModal("existing");
   c.setStackHistory({ history: { keep_env: true, env: { present: false, content: "" } } });
-  assert.equal(c.stackRestoreEnvLabel.textContent, "Use this version");
-  assert.match(c.stackHistoryEnvPreviousLabel.textContent, /No .env file/);
+  assert.equal(c.stackRestoreEnv.dataset.tooltip, "Use previous state: no .env file");
   requests.length = 0;
   c.loadPreviousStackFile("env");
   assert.deepEqual(requests, []);
@@ -338,4 +335,67 @@ test("Wrap icon keeps the action name as a tooltip and accessible label", () => 
   c.toggleEditorWrap(editor, button);
   assert.equal(button.dataset.tooltip, "Wrap lines");
   assert.deepEqual(values, [true, false]);
+});
+
+test("History icon is focusable but cannot load a version when history is disabled or empty", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal("existing");
+
+  assert.equal(c.stackRestoreCompose.dataset.tooltip, "Version history is off");
+  assert.equal(c.stackRestoreCompose.getAttribute("aria-disabled"), "true");
+  assert.equal(c.stackRestoreCompose.disabled, false);
+
+  c.toggleStackHistory(c.stackKeepCompose);
+  assert.equal(c.stackRestoreCompose.dataset.tooltip, "No previous version yet");
+  assert.equal(c.stackRestoreCompose.getAttribute("aria-disabled"), "true");
+  c.loadPreviousStackFile("compose");
+  assert.match(c.getComposeValue(), /example:v1/);
+});
+
+test("Loading history asks before replacing unsaved edits to the same file", async () => {
+  const { context: c, requests } = fixture();
+  await c.openStackModal("existing");
+  c.setStackHistory({ history: {
+    keep_env: true,
+    env: { present: true, content: "KEY=previous" },
+    keep_compose: true,
+    compose: { present: true, content: "services: {}" },
+  } });
+  c.stackModalSavedValues = c.getStackModalValues();
+
+  c.setEnvValue("KEY=draft");
+  c.window.confirm = () => assert.fail("Changes to .env must not block loading Compose");
+  c.loadPreviousStackFile("compose");
+  assert.equal(c.getComposeValue(), "services: {}");
+  assert.equal(c.getEnvValue(), "KEY=draft");
+
+  requests.length = 0;
+  let confirmations = 0;
+  c.window.confirm = (message) => {
+    assert.match(message, /unsaved changes in .env/);
+    return ++confirmations === 2;
+  };
+  c.loadPreviousStackFile("env");
+  assert.equal(c.getEnvValue(), "KEY=draft");
+  c.loadPreviousStackFile("env");
+  assert.equal(c.getEnvValue(), "KEY=previous");
+  assert.equal(confirmations, 2);
+  assert.deepEqual(requests, []);
+});
+
+test(".env removal switches from a trash icon to a confirm checkmark", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal("existing");
+
+  assert.equal(c.stackEnvDeleteBtn.dataset.tooltip, "Remove .env");
+  assert(c.stackEnvDeleteIcon.classList.contains("icon-trash"));
+  c.stackEnvDeleteConfirming = true;
+  c.updateStackEnvDeleteButton();
+  assert.equal(c.stackEnvDeleteBtn.getAttribute("aria-label"), "Confirm removal");
+  assert(c.stackEnvDeleteBtn.classList.contains("is-confirming"));
+  assert(c.stackEnvDeleteBtn.classList.contains("btn-danger"));
+  assert(!c.stackEnvDeleteBtn.classList.contains("btn-danger-soft"));
+  assert(!c.stackEnvDeleteBtn.classList.contains("secondary"));
+  assert(c.stackEnvDeleteIcon.classList.contains("icon-check"));
+  assert(!c.stackEnvDeleteIcon.classList.contains("icon-trash"));
 });

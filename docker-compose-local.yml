@@ -1,0 +1,26 @@
+#docker compose -f docker-compose-local.yml up -d --build
+#docker compose -f docker-compose-local.yml build --no-cache
+
+name: contiwatch_dev-local
+
+services:
+  contiwatch:
+    image: contiwatch_dev-local:dev
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: never
+    ports:
+      - "${CONTIWATCH_LOCAL_BIND:-127.0.0.1}:${CONTIWATCH_LOCAL_PORT:-8081}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data_contiwatch_dev_local:/data
+    environment:
+      CONTIWATCH_ADDR: ":8080"
+      CONTIWATCH_CONFIG: "/data/config.json"
+      TZ: Europe/Warsaw
+      APP_PIN: "${APP_PIN:?Set APP_PIN to a unique 4-8 digit PIN for the local controller}"
+    restart: unless-stopped
+
+volumes:
+  data_contiwatch_dev_local:

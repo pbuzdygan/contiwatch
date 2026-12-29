@@ -1379,25 +1379,12 @@
                   <button id="stack-compose-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
                     <span class="icon-action icon-text-wrap" aria-hidden="true"></span>
                   </button>
-                  <div class="stack-file-action-group" role="group" aria-label="Compose history and file actions">
-                    <button id="stack-keep-compose" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable Compose version history" data-tooltip="Enable Compose version history">
-                      <span class="icon-action icon-versions" aria-hidden="true"></span>
-                    </button>
-                    <details id="stack-compose-file-actions" class="stack-file-actions">
-                      <summary class="secondary btn-small has-tooltip" aria-label="Compose file actions" data-tooltip="File actions">
-                        <span class="icon-action icon-chevron-down" aria-hidden="true"></span>
-                      </summary>
-                      <div class="stack-file-menu">
-                        <span id="stack-history-compose-empty" class="stack-file-menu-empty"></span>
-                        <div id="stack-history-compose-previous" class="stack-file-previous hidden">
-                          <span>Previous version</span>
-                          <button id="stack-restore-compose" class="secondary btn-small" type="button" disabled>
-                            <span class="icon-action icon-arrow-back-up-double" aria-hidden="true"></span> Load as draft
-                          </button>
-                        </div>
-                      </div>
-                    </details>
-                  </div>
+                  <button id="stack-keep-compose" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable Compose version history" data-tooltip="Enable Compose version history">
+                    <span class="icon-action icon-versions" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-restore-compose" class="secondary btn-small icon-action-btn has-tooltip stack-load-previous" type="button" aria-disabled="true" aria-label="Version history is off" data-tooltip="Version history is off">
+                    <span class="icon-action icon-history" aria-hidden="true"></span>
+                  </button>
                 </div>
               </div>
               <div id="stack-compose-editor" class="stack-editor"></div>
@@ -1414,32 +1401,15 @@
                   <button id="stack-env-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
                     <span class="icon-action icon-text-wrap" aria-hidden="true"></span>
                   </button>
-                  <div class="stack-file-action-group" role="group" aria-label=".env history and file actions">
-                    <button id="stack-keep-env" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable .env version history" data-tooltip="Enable .env version history">
-                      <span class="icon-action icon-versions" aria-hidden="true"></span>
-                    </button>
-                    <details id="stack-env-file-actions" class="stack-file-actions">
-                      <summary class="secondary btn-small has-tooltip" aria-label="Environment file actions" data-tooltip="File actions">
-                        <span class="icon-action icon-chevron-down" aria-hidden="true"></span>
-                      </summary>
-                      <div class="stack-file-menu">
-                        <span id="stack-history-env-empty" class="stack-file-menu-empty"></span>
-                        <div id="stack-history-env-previous" class="stack-file-previous hidden">
-                          <span id="stack-history-env-previous-label">Previous version</span>
-                          <button id="stack-restore-env" class="secondary btn-small" type="button" disabled>
-                            <span class="icon-action icon-arrow-back-up-double" aria-hidden="true"></span>
-                            <span id="stack-restore-env-label">Load as draft</span>
-                          </button>
-                        </div>
-                        <div class="stack-file-menu-danger">
-                          <button id="stack-env-delete" class="secondary btn-small btn-danger-soft" type="button">
-                            <span class="icon-action icon-trash" aria-hidden="true"></span>
-                            <span id="stack-env-delete-label">Remove .env</span>
-                          </button>
-                        </div>
-                      </div>
-                    </details>
-                  </div>
+                  <button id="stack-keep-env" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable .env version history" data-tooltip="Enable .env version history">
+                    <span class="icon-action icon-versions" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-restore-env" class="secondary btn-small icon-action-btn has-tooltip stack-load-previous" type="button" aria-disabled="true" aria-label="Version history is off" data-tooltip="Version history is off">
+                    <span class="icon-action icon-history" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-env-delete" class="secondary btn-small icon-action-btn has-tooltip btn-danger-soft hidden" type="button" aria-label="Remove .env" data-tooltip="Remove .env">
+                    <span id="stack-env-delete-icon" class="icon-action icon-trash" aria-hidden="true"></span>
+                  </button>
                 </div>
               </div>
               <div id="stack-env-removal" class="stack-file-removal hidden">
