@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,4 +268,74 @@ func waitUntil(t *testing.T, condition func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("condition not met in time")
+}
+
+func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
+	s := &Server{}
+	cfg := config.Config{RemoteServers: []config.RemoteServer{{Name: "test", URL: "http://agent.invalid"}}}
+	payload := parsedStackActionRequest{
+		serverType: "remote", serverName: "test",
+		stackActionRequest: stackActionRequest{Name: "app", Action: "redeploy", Scope: "remote:test"},
+	}
+	saved := stackDetailResponse{ComposeYml: "compose A", Env: "KEY=A", HasEnv: true}
+	load := func(_, _ string) (stackDetailResponse, error) { return saved, nil }
+	first, release, err := s.prepareStackAction(cfg, payload, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	save, err := s.reserveStackFiles("test", "app")
+	if err != nil {
+		t.Fatalf("remote action should allow a save after accepting its snapshot: %v", err)
+	}
+	saved = stackDetailResponse{ComposeYml: "compose B"}
+	save()
+	second, release, err := s.prepareStackAction(cfg, payload, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if first.ComposeYml != "compose A" || !first.UseEnv || first.Env != "KEY=A" || first.Scope != payload.Scope {
+		t.Fatalf("first action lost its inputs: %+v", first.stackActionRequest)
+	}
+	if second.ComposeYml != "compose B" || second.UseEnv || second.Env != "" {
+		t.Fatalf("second action did not pick up the save: %+v", second.stackActionRequest)
+	}
+}
+
+func TestLocalStackActionReservesOnlyItsStackFiles(t *testing.T) {
+	s := &Server{}
+	payload := parsedStackActionRequest{
+		serverType: "local", serverName: "test",
+		stackActionRequest: stackActionRequest{Name: "app", Action: "redeploy"},
+	}
+	_, release, err := s.prepareStackAction(config.Config{}, payload, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if concurrentRelease, err := s.reserveStackFiles("test", "app"); !errors.Is(err, errStackFilesInUse) {
+		if concurrentRelease != nil {
+			concurrentRelease()
+		}
+		t.Fatalf("want conflict for an in-flight local action, got %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPut, "/api/stacks/save", strings.NewReader(
+		`{"scope":"local:test","name":"app","compose_yaml":"services: {}"}`,
+	))
+	response := httptest.NewRecorder()
+	s.handleStackSave(response, request)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("want save conflict while local action is running, got %d: %s", response.Code, response.Body.String())
+	}
+	other, err := s.reserveStackFiles("test", "another-app")
+	if err != nil {
+		t.Fatalf("unrelated stack should remain available: %v", err)
+	}
+	other()
+	release()
+	save, err := s.reserveStackFiles("test", "app")
+	if err != nil {
+		t.Fatalf("stack files should be available after the local action: %v", err)
+	}
+	defer save()
 }

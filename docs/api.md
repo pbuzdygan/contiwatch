@@ -115,6 +115,8 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 
 Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
 
+Remote jobs capture the stored Compose and optional `.env` files before acceptance. A save for the same project can return `409` while files are being captured, during a local action, or during a stack removal. The original controller/agent request shape is retained.
+
 ## Events and notifications
 
 | Method | Route | Contract |

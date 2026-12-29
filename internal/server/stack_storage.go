@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"contiwatch/internal/config"
 )
 
 const stackFileLimit = 4 * 1024 * 1024
@@ -164,4 +166,51 @@ func writePrivateFileInRoot(root *os.Root, name string, data []byte) error {
 		return err
 	}
 	return root.Rename(temporary, name)
+}
+
+var errStackFilesInUse = errors.New("stack files are in use; retry after the current save or action finishes")
+
+// reserveStackFiles coordinates writers and action submission for a stored stack.
+// Local actions reserve the original directory because Compose can read .env
+// as both interpolation input and a service env_file in either redeploy step.
+func (s *Server) reserveStackFiles(serverName, stackName string) (func(), error) {
+	key := filepath.Join(serverName, stackName)
+	if _, loaded := s.stackFilesInUse.LoadOrStore(key, struct{}{}); loaded {
+		return nil, errStackFilesInUse
+	}
+	return func() { s.stackFilesInUse.Delete(key) }, nil
+}
+
+func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackActionRequest, load func(string, string) (stackDetailResponse, error)) (parsedStackActionRequest, func(), error) {
+	if s.agentMode {
+		return payload, func() {}, nil
+	}
+	release, err := s.reserveStackFiles(payload.serverName, payload.Name)
+	if err != nil {
+		return payload, nil, err
+	}
+	if payload.serverType == "local" {
+		return payload, release, nil
+	}
+
+	remote, ok := findRemoteServer(cfg.RemoteServers, payload.serverName)
+	if !ok || remote.URL == "" {
+		release()
+		return payload, nil, errors.New("remote server is not configured")
+	}
+	snapshot, err := load(payload.serverName, payload.Name)
+	if err != nil {
+		release()
+		return payload, nil, err
+	}
+	payload.remote = remote
+	payload.ComposeYml = snapshot.ComposeYml
+	payload.Env = snapshot.Env
+	payload.UseEnv = snapshot.HasEnv
+	if payload.Action == "rm" {
+		// Successful removal also deletes the stored project.
+		return payload, release, nil
+	}
+	release()
+	return payload, func() {}, nil
 }

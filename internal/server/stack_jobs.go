@@ -332,6 +332,15 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.store.Get()
+	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errStackFilesInUse) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
+		return
+	}
 	spec := stackJobSpec{
 		key:     payload.Scope + "/" + payload.Name,
 		name:    payload.Name,
@@ -340,12 +349,16 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request) {
 		timeout: s.stackActionTimeout(payload),
 	}
 	job, err := s.stackJobs.start(spec, func(ctx context.Context, job *stackJob) error {
+		defer release()
 		err := s.executeStackAction(ctx, cfg, payload, job)
 		if err != nil {
 			s.addLog("warn", fmt.Sprintf("stack %s action %s failed: %s", payload.Name, payload.Action, err.Error()))
 		}
 		return err
 	})
+	if err != nil {
+		release()
+	}
 	if errors.Is(err, errStackJobConflict) {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -416,14 +429,13 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 		return runComposeFromPayload(ctx, payload.stackActionRequest, agentDockerHost(cfg), job)
 	}
 	if payload.serverType == "remote" {
-		remote, request, err := buildRemoteStackActionRequest(cfg, payload.serverName, payload.stackActionRequest)
-		if err != nil {
-			return err
-		}
+		request := payload.stackActionRequest
+		request.Scope = ""
+		var err error
 		if job != nil {
-			err = s.runRemoteStackJob(ctx, job, remote, request)
+			err = s.runRemoteStackJob(ctx, job, payload.remote, request)
 		} else {
-			err = postRemoteStackAction(ctx, remote, request)
+			err = postRemoteStackAction(ctx, payload.remote, request)
 		}
 		if err != nil {
 			return err

@@ -214,6 +214,12 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	release, err := s.reserveStackFiles(serverName, payload.Name)
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	defer release()
 	if err := saveStackFiles(serverName, payload.Name, payload.ComposeYml, payload.Env, payload.UseEnv); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -268,11 +274,23 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cfg := s.store.Get()
+	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errStackFilesInUse) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
+		return
+	}
+	defer release()
+
 	// Synchronous endpoint kept for controllers older than 1.3.4 that call
 	// agents directly; the UI uses the extendable /api/stacks/jobs flow.
 	ctx, cancel := context.WithTimeout(context.Background(), s.stackActionTimeout(payload))
 	defer cancel()
-	if err := s.executeStackAction(ctx, s.store.Get(), payload, nil); err != nil {
+	if err := s.executeStackAction(ctx, cfg, payload, nil); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -285,6 +303,7 @@ type parsedStackActionRequest struct {
 	stackActionRequest
 	serverType string
 	serverName string
+	remote     config.RemoteServer
 }
 
 // decodeStackActionRequest reads and validates a stack action request body.
@@ -419,29 +438,6 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		result = append(result, stackSummary{Name: entry.Name(), UpdatedAt: updatedAt.Format(time.RFC3339)})
 	}
 	return result, nil
-}
-
-// buildRemoteStackActionRequest resolves the remote agent and embeds the stored
-// stack files, because agents do not keep stack definitions on their own disk.
-func buildRemoteStackActionRequest(cfg config.Config, serverName string, payload stackActionRequest) (config.RemoteServer, stackActionRequest, error) {
-	remote, ok := findRemoteServer(cfg.RemoteServers, serverName)
-	if !ok {
-		return config.RemoteServer{}, stackActionRequest{}, errors.New("remote server not found")
-	}
-	if remote.URL == "" {
-		return config.RemoteServer{}, stackActionRequest{}, errors.New("remote url missing")
-	}
-	detail, err := loadStackDetail(serverName, payload.Name)
-	if err != nil {
-		return config.RemoteServer{}, stackActionRequest{}, err
-	}
-	return remote, stackActionRequest{
-		Name:       payload.Name,
-		Action:     payload.Action,
-		ComposeYml: detail.ComposeYml,
-		Env:        detail.Env,
-		UseEnv:     detail.HasEnv,
-	}, nil
 }
 
 // postRemoteStackAction runs a stack action through the synchronous agent
