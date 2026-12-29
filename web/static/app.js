@@ -268,8 +268,8 @@ const stackComposeInput = document.getElementById("stack-compose-input");
 const stackEnvEditorEl = document.getElementById("stack-env-editor");
 const stackEnvInput = document.getElementById("stack-env-input");
 const stackViewSplitBtn = document.getElementById("stack-view-split");
-const stackViewComposeBtn = document.getElementById("stack-view-compose");
-const stackViewEnvBtn = document.getElementById("stack-view-env");
+const stackComposeExpandBtn = document.getElementById("stack-compose-expand");
+const stackEnvExpandBtn = document.getElementById("stack-env-expand");
 const stackComposeWrapBtn = document.getElementById("stack-compose-wrap");
 const stackEnvWrapBtn = document.getElementById("stack-env-wrap");
 const stackEnvDeleteBtn = document.getElementById("stack-env-delete");
@@ -418,6 +418,7 @@ let editingStackName = "";
 let composeEditor = null;
 let envEditor = null;
 let stackEditorView = "split";
+let stackEditorLastFile = "compose";
 let stackEnvExists = false;
 let stackEnvDeletePending = false;
 let stackEnvDeleteConfirming = false;
@@ -1158,17 +1159,22 @@ function shouldSaveStackEnv() {
 function setStackEditorView(view) {
   const next = ["split", "compose", "env"].includes(view) ? view : "split";
   stackEditorView = next;
+  if (next !== "split") stackEditorLastFile = next;
   if (stackModal) stackModal.dataset.editorView = next;
-  [
-    [stackViewSplitBtn, "split"],
-    [stackViewComposeBtn, "compose"],
-    [stackViewEnvBtn, "env"],
-  ].forEach(([button, value]) => {
-    if (!button) return;
-    const active = value === next;
+  for (const [button, view, idleLabel, activeLabel] of [
+    [stackViewSplitBtn, "split", "Show both files", "Show one file"],
+    [stackComposeExpandBtn, "compose", "Expand Compose", "Return to split view"],
+    [stackEnvExpandBtn, "env", "Expand .env", "Return to split view"],
+  ]) {
+    if (!button) continue;
+    const active = view === next;
+    const label = active ? activeLabel : idleLabel;
     button.classList.toggle("is-active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
-  });
+    button.setAttribute("aria-pressed", String(active));
+    button.setAttribute("aria-label", label);
+    button.dataset.tooltip = label;
+    if (tooltipTarget === button) showTooltip(button);
+  }
   window.setTimeout(() => {
     if (composeEditor && typeof composeEditor.requestMeasure === "function") composeEditor.requestMeasure();
     if (envEditor && typeof envEditor.requestMeasure === "function") envEditor.requestMeasure();
@@ -1370,7 +1376,7 @@ async function openStackModal(name = "") {
   updateStackEnvDeleteButton();
   clearStackModalError();
   stackModalSavedValues = getStackModalValues();
-  setStackEditorView(window.matchMedia("(max-width: 960px)").matches ? "compose" : stackEditorView);
+  setStackEditorView(stackEditorView);
   stackModal.classList.remove("hidden");
   stackModal.setAttribute("aria-hidden", "false");
   if (editingStackName) {
@@ -10119,9 +10125,15 @@ if (stackModalClose) {
   });
 }
 
-if (stackViewSplitBtn) stackViewSplitBtn.addEventListener("click", () => setStackEditorView("split"));
-if (stackViewComposeBtn) stackViewComposeBtn.addEventListener("click", () => setStackEditorView("compose"));
-if (stackViewEnvBtn) stackViewEnvBtn.addEventListener("click", () => setStackEditorView("env"));
+stackViewSplitBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "split" ? stackEditorLastFile : "split");
+});
+stackComposeExpandBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "compose" ? "split" : "compose");
+});
+stackEnvExpandBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "env" ? "split" : "env");
+});
 if (stackComposeWrapBtn) stackComposeWrapBtn.addEventListener("click", () => toggleEditorWrap(composeEditor, stackComposeWrapBtn));
 if (stackEnvWrapBtn) stackEnvWrapBtn.addEventListener("click", () => toggleEditorWrap(envEditor, stackEnvWrapBtn));
 stackEnvDeleteBtn?.addEventListener("click", () => {

@@ -53,7 +53,7 @@ function fixture() {
     removeToast() {},
     document: { activeElement: null },
     window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn(), confirm: () => assert.fail("Unexpected confirmation") },
-    containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split",
+    containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split", stackEditorLastFile: "compose",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
     stackModalActionInProgress: "", stackModalSavedValues: null, stackHistoryDetail: {}, tooltipTarget: null,
@@ -78,7 +78,7 @@ function fixture() {
     "stackModalSaveIcon", "stackModalComposeUp", "stackModalComposeDown", "stackModalRedeploy",
     "stackModalRestart", "stackNameRow", "stackNameInput", "stackComposeInput", "stackEnvInput",
     "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackViewSplitBtn",
-    "stackViewComposeBtn", "stackViewEnvBtn", "stackKeepCompose", "stackKeepEnv",
+    "stackComposeExpandBtn", "stackEnvExpandBtn", "stackKeepCompose", "stackKeepEnv",
     "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
     "stackEnvDeleteIcon", "stackEnvRemoval", "stackEnvUndo", "stackHistoryComposeSaved", "stackHistoryEnvSaved",
   ]) context[name] = element();
@@ -451,4 +451,24 @@ test("Polling failures keep the job available for a later reconnect", async () =
   c.fetchJSON = async () => { throw new Error("Network unavailable"); };
   await assert.rejects(c.waitForStackJob(reference), { code: "stack_job_unconfirmed" });
   assert.equal(c.readStoredStackJobs().length, 1);
+});
+
+test("Split and full-width controls keep the last expanded file", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal("existing");
+
+  assert.equal(c.stackModal.dataset.editorView, "split");
+  assert.equal(c.stackViewSplitBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(c.stackEditorLastFile, "compose");
+
+  c.setStackEditorView("env");
+  assert.equal(c.stackEnvExpandBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(c.stackEnvExpandBtn.dataset.tooltip, "Return to split view");
+  assert.equal(c.stackViewSplitBtn.dataset.tooltip, "Show both files");
+  assert.equal(c.stackEditorLastFile, "env");
+
+  c.setStackEditorView("split");
+  assert.equal(c.stackEnvExpandBtn.dataset.tooltip, "Expand .env");
+  assert.equal(c.stackViewSplitBtn.dataset.tooltip, "Show one file");
+  assert.equal(c.stackEditorLastFile, "env");
 });

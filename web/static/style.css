@@ -2424,6 +2424,16 @@ input::placeholder {
   mask-image: url("/icons/ui/text-wrap-disabled.svg");
 }
 
+.icon-layout-columns {
+  -webkit-mask-image: url("/icons/ui/layout-columns.svg");
+  mask-image: url("/icons/ui/layout-columns.svg");
+}
+
+.icon-arrow-autofit-width {
+  -webkit-mask-image: url("/icons/ui/arrow-autofit-width.svg");
+  mask-image: url("/icons/ui/arrow-autofit-width.svg");
+}
+
 .icon-versions {
   -webkit-mask-image: url("/icons/ui/versions.svg");
   mask-image: url("/icons/ui/versions.svg");
@@ -4053,13 +4063,6 @@ input::placeholder {
   display: none;
 }
 
-.stack-view-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-}
-
-.stack-view-switcher .is-active,
 .stack-editor-heading button.is-active {
   border-color: var(--color-primary);
   color: var(--color-primary);

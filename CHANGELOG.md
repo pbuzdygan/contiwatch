@@ -15,6 +15,7 @@
 - Container stacks: remote jobs capture Compose and `.env` when submitted. Local actions protect their existing project files from concurrent saves until completion, preserving relative paths and service environment file references.
 - Stack editor: frame each file editor and its save status together, provide direct icon buttons for line wrapping, version history, and loading the previous version, and put the two-step `.env` removal button in the file toolbar. Pending removal can be undone before Save.
 - Container stacks: resume watching a background job after refreshing the same tab. If the controller no longer has the job, report the outcome as unconfirmed.
+- Stack editor: use one toolbar icon for split view and a width icon in each file header to focus that file or restore the split view.
 
 ### New features
 

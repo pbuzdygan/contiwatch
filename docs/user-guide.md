@@ -37,6 +37,8 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 - **Redeploy** runs `docker compose pull` followed by `docker compose up -d`; it does not force recreation of unchanged containers.
 - **Restart stack** runs `docker compose restart` for existing containers. Restart does not apply changed service settings or environment variables to those containers; use Compose up or Redeploy to apply such changes.
 
+The stack editor opens with both file panels by default. Use the split icon in the toolbar to switch between both files and the last expanded file. The width icon in a file header expands that file or returns to the split view.
+
 ### Previous file versions
 
 Each stack can retain one previous Compose file and one previous `.env` independently. Both options are off by default. Use the **Enable version history** or **Disable version history** icon for the relevant file, then click **Save**. The history icon beside it loads the previous version when one is available. A successful save updates the previous version only for an enabled file whose contents or presence changed. Disabling an option and saving removes that file's previous version from Contiwatch. Backups have their own retention.

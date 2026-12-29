@@ -1318,11 +1318,9 @@
 	            <label id="stack-name-row">
               <input type="text" id="stack-name-input" aria-label="Stack name" placeholder="my_stack_name">
 	            </label>
-	            <div class="stack-view-switcher" role="group" aria-label="Editor layout">
-	              <button id="stack-view-split" class="secondary btn-small is-active" type="button" aria-pressed="true">Split</button>
-	              <button id="stack-view-compose" class="secondary btn-small" type="button" aria-pressed="false">Compose</button>
-	              <button id="stack-view-env" class="secondary btn-small" type="button" aria-pressed="false">.env</button>
-	            </div>
+	            <button id="stack-view-split" class="secondary btn-small icon-action-btn has-tooltip is-active" type="button" aria-pressed="true" aria-label="Show one file" data-tooltip="Show one file">
+	              <span class="icon-action icon-layout-columns" aria-hidden="true"></span>
+	            </button>
 	            <span class="topbar-separator" aria-hidden="true"></span>
 	            <button
 	              id="stack-modal-save-icon"
@@ -1385,6 +1383,9 @@
                   <button id="stack-restore-compose" class="secondary btn-small icon-action-btn has-tooltip stack-load-previous" type="button" aria-disabled="true" aria-label="Version history is off" data-tooltip="Version history is off">
                     <span class="icon-action icon-history" aria-hidden="true"></span>
                   </button>
+                  <button id="stack-compose-expand" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Expand Compose" data-tooltip="Expand Compose">
+                    <span class="icon-action icon-arrow-autofit-width" aria-hidden="true"></span>
+                  </button>
                 </div>
               </div>
               <div id="stack-compose-editor" class="stack-editor"></div>
@@ -1409,6 +1410,9 @@
                   </button>
                   <button id="stack-env-delete" class="secondary btn-small icon-action-btn has-tooltip btn-danger-soft hidden" type="button" aria-label="Remove .env" data-tooltip="Remove .env">
                     <span id="stack-env-delete-icon" class="icon-action icon-trash" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-env-expand" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Expand .env" data-tooltip="Expand .env">
+                    <span class="icon-action icon-arrow-autofit-width" aria-hidden="true"></span>
                   </button>
                 </div>
               </div>
