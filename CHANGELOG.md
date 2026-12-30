@@ -1,10 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Events: retain container update attempts for 30 days or up to 1,000 entries. In Updates → server details, use History to open a container's latest retained update.
-- Updates: switch between Servers and a fleet-wide Queue with pending, held and skipped updates, recent outcomes, and stale scan observations.
-
 ## v1.4.0
 
 ### Bug fixes
@@ -37,6 +32,8 @@
 - Updates: show a Failed section with affected containers and reasons in server details.
 - Events: open the matching Stack history entry from Details in stack notifications.
 - Events: add a Stack history filter with stack operation results and stages. Retain up to 1,000 operations for 30 days across controller restarts.
+- Events: retain container update attempts for 30 days or up to 1,000 entries. In Updates → server details, use History to open a container's latest retained update.
+- Updates: switch between Servers and a fleet-wide Queue with pending, held and skipped updates, recent outcomes, and stale scan observations.
 
 - Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.
 - Stack editor: show an apply status icon beside each file name. A newer Compose or `.env` version saved during a remote job stays pending after that job succeeds.
