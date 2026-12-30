@@ -71,6 +71,7 @@ type Server struct {
 	version               string
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
+	stackJobStateDir      string
 	stackFilesInUse       sync.Map
 	stackActionsInUse     sync.Map
 	stackEditorMu         sync.RWMutex
@@ -159,6 +160,10 @@ func New(store *config.Store, watcher *dockerwatcher.Watcher, agentMode bool, ag
 		stackJobs:           newStackJobManager(),
 	}
 	s.routes()
+	if !agentMode && statePath != "" {
+		s.stackJobStateDir = path.Join(path.Dir(statePath), "stack_jobs")
+		s.restoreRemoteStackJobs(store.Get())
+	}
 	s.loadScanState()
 	s.startServerInfoMonitor()
 	s.startReleaseCheckMonitor()
@@ -408,6 +413,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/stacks/validate", s.handleStackValidate)
 	s.mux.HandleFunc("/api/stacks/action", s.handleStackAction)
 	s.mux.HandleFunc("/api/stacks/jobs", s.handleStackJobs)
+	s.mux.HandleFunc(stackJobSubmissionPath, s.handleStackJobSubmission)
 	s.mux.HandleFunc("/api/stacks/jobs/extend", s.handleStackJobExtend)
 	s.mux.HandleFunc("/api/self-update", s.handleSelfUpdate)
 	s.mux.HandleFunc("/api/logs", s.handleLogs)

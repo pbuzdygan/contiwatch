@@ -57,6 +57,10 @@ A remote job captures the saved Compose and optional `.env` files at submission.
 
 Refreshing the same browser tab reconnects to stack jobs started in that tab and shows progress or the final outcome in notifications. Reconnecting requests job status without submitting the action again. If the controller has lost the job, for example after a restart, the result is reported as unconfirmed. Check the stack state before retrying.
 
+With a current agent, the controller saves a job ID before submission. If the acknowledgement is lost, the controller can retry once with that ID and the original agent instance. The agent returns the same job if it already accepted it. If the agent restarted in the meantime, the result is unconfirmed. Older agents keep the existing submission path, and the controller can recover an older agent's background job once it has received the job ID.
+
+After a controller restart it queries the original job using the configured agent credentials. If polling reaches the controller timeout, it checks the same job for up to 30 additional seconds. If the configured target changed or the agent no longer tracks the job, the result is unconfirmed. Finished job records are retained for 15 minutes.
+
 About 90 seconds before the limit, a warning offers an Extend button that adds 10 minutes. Without extension, the action stops when its timeout expires. Remote extension requires agent version `1.3.4` or newer; older agents fall back to synchronous execution without extension. See the [stack API](api.md#stacks).
 
 ## Server health check

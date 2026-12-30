@@ -68,12 +68,14 @@ type stackSaveRequest struct {
 }
 
 type stackActionRequest struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	Action     string `json:"action"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	UseEnv     bool   `json:"use_env"`
+	SubmissionID  string `json:"submission_id,omitempty"`
+	AgentInstance string `json:"agent_instance,omitempty"`
+	Scope         string `json:"scope"`
+	Name          string `json:"name"`
+	Action        string `json:"action"`
+	ComposeYml    string `json:"compose_yaml"`
+	Env           string `json:"env"`
+	UseEnv        bool   `json:"use_env"`
 }
 
 type stackActionResponse struct {

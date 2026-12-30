@@ -35,6 +35,7 @@ var stackJobPollInterval = 2 * time.Second
 var (
 	errStackActionTimedOut        = errors.New("stack action timed out before completion; the host or registry may be slow — extend the timeout while it runs or retry")
 	errStackJobNotFound           = errors.New("stack job not found")
+	errStackJobUnconfirmed        = errors.New("remote stack job result unconfirmed")
 	errStackJobConflict           = errors.New("another action is already running for this stack")
 	errStackJobFinished           = errors.New("stack job already finished")
 	errStackJobNotExtendable      = errors.New("this stack job cannot be extended; update the remote agent to enable timeout extension")
@@ -44,9 +45,10 @@ var (
 type stackJobStatus string
 
 const (
-	stackJobRunning   stackJobStatus = "running"
-	stackJobSucceeded stackJobStatus = "succeeded"
-	stackJobFailed    stackJobStatus = "failed"
+	stackJobRunning     stackJobStatus = "running"
+	stackJobSucceeded   stackJobStatus = "succeeded"
+	stackJobFailed      stackJobStatus = "failed"
+	stackJobUnconfirmed stackJobStatus = "unconfirmed"
 )
 
 // stackJobView is the wire representation of a stack job, shared by the
@@ -116,13 +118,16 @@ func (d *extendableDeadline) Stop() {
 }
 
 type stackJob struct {
-	id        string
-	key       string
-	name      string
-	action    string
-	scope     string
-	startedAt time.Time
-	deadline  *extendableDeadline
+	id               string
+	key              string
+	name             string
+	action           string
+	scope            string
+	startedAt        time.Time
+	deadline         *extendableDeadline
+	remoteIDKnown    func(string)
+	recovery         *remoteStackJobRecord
+	submissionDigest *[32]byte
 
 	mu           sync.Mutex
 	status       stackJobStatus
@@ -179,6 +184,9 @@ func (j *stackJob) finish(err error) {
 	j.finishedAt = time.Now()
 	if err != nil {
 		j.status = stackJobFailed
+		if errors.Is(err, errStackJobUnconfirmed) {
+			j.status = stackJobUnconfirmed
+		}
 		j.err = err.Error()
 		return
 	}
@@ -221,50 +229,65 @@ func (j *stackJob) extend(ctx context.Context) error {
 }
 
 type stackJobSpec struct {
-	key     string
-	name    string
-	action  string
-	scope   string
-	timeout time.Duration
+	key              string
+	name             string
+	action           string
+	scope            string
+	timeout          time.Duration
+	submissionDigest *[32]byte
 }
 
 // stackJobManager runs stack actions in the background so that slow hosts are
 // not bounded by a single HTTP request lifetime.
 type stackJobManager struct {
-	mu   sync.Mutex
-	jobs map[string]*stackJob
+	mu       sync.Mutex
+	jobs     map[string]*stackJob
+	instance string
 }
 
 func newStackJobManager() *stackJobManager {
-	return &stackJobManager{jobs: map[string]*stackJob{}}
+	instance, _ := newStackJobID()
+	return &stackJobManager{jobs: map[string]*stackJob{}, instance: instance}
 }
 
 // start launches run in the background. Only one job per stack key may run at
 // a time, which also prevents duplicate submissions from the UI.
 func (m *stackJobManager) start(spec stackJobSpec, run func(context.Context, *stackJob) error) (*stackJob, error) {
+	id, err := newStackJobID()
+	if err != nil {
+		return nil, err
+	}
+	return m.startWithID(id, time.Now(), spec, run)
+}
+
+func (m *stackJobManager) startWithID(id string, startedAt time.Time, spec stackJobSpec, run func(context.Context, *stackJob) error) (*stackJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked(time.Now())
+	if existing, ok := m.jobs[id]; ok {
+		if spec.submissionDigest != nil && existing.submissionDigest != nil &&
+			*spec.submissionDigest == *existing.submissionDigest {
+			return existing, nil
+		}
+		return nil, errStackJobConflict
+	}
 	for _, existing := range m.jobs {
 		if existing.key == spec.key && existing.running() {
 			return nil, errStackJobConflict
 		}
 	}
-	id, err := newStackJobID()
-	if err != nil {
-		return nil, err
-	}
 	ctx, deadline := newExtendableDeadline(context.Background(), spec.timeout)
 	job := &stackJob{
-		id:         id,
-		key:        spec.key,
-		name:       spec.name,
-		action:     spec.action,
-		scope:      spec.scope,
-		startedAt:  time.Now(),
-		deadline:   deadline,
-		status:     stackJobRunning,
-		extendable: true,
+		id:               id,
+		key:              spec.key,
+		name:             spec.name,
+		action:           spec.action,
+		scope:            spec.scope,
+		startedAt:        startedAt,
+		deadline:         deadline,
+		status:           stackJobRunning,
+		extendable:       true,
+		submissionDigest: spec.submissionDigest,
 	}
 	m.jobs[id] = job
 	go func() {
@@ -319,17 +342,30 @@ func (s *Server) handleStackJobs(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.handleStackJobStatus(w, r)
 	case http.MethodPost:
-		s.handleStackJobStart(w, r)
+		s.handleStackJobStart(w, r, false)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 
-func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, idempotent bool) {
 	payload, err := s.decodeStackActionRequest(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
+	}
+	if idempotent {
+		if payload.AgentInstance != s.stackJobs.instance || s.stackJobs.instance == "" {
+			writeError(w, http.StatusPreconditionFailed, errStackJobUnconfirmed)
+			return
+		}
+		if !validStackJobID(payload.SubmissionID) {
+			writeError(w, http.StatusBadRequest, errors.New("invalid stack submission ID"))
+			return
+		}
+		payload.Scope = ""
+	} else {
+		payload.SubmissionID, payload.AgentInstance = "", ""
 	}
 	cfg := s.store.Get()
 	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
@@ -348,14 +384,23 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request) {
 		scope:   payload.Scope,
 		timeout: s.stackActionTimeout(payload),
 	}
-	job, err := s.stackJobs.start(spec, func(ctx context.Context, job *stackJob) error {
+	run := func(ctx context.Context, job *stackJob) error {
 		defer release()
 		err := s.executeStackAction(ctx, cfg, payload, job)
+		s.finishRemoteStackRecord(job, err)
 		if err != nil {
 			s.addLog("warn", fmt.Sprintf("stack %s action %s failed: %s", payload.Name, payload.Action, err.Error()))
 		}
 		return err
-	})
+	}
+	var job *stackJob
+	if idempotent {
+		digest := stackSubmissionDigest(payload.stackActionRequest)
+		spec.submissionDigest = &digest
+		job, err = s.stackJobs.startWithID(payload.SubmissionID, time.Now(), spec, run)
+	} else {
+		job, err = s.stackJobs.start(spec, run)
+	}
 	if err != nil {
 		release()
 	}
@@ -433,6 +478,7 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 		request.Scope = ""
 		var err error
 		if job != nil {
+			job.remoteIDKnown = func(id string) { s.rememberRemoteStackJob(job, payload, id) }
 			err = s.runRemoteStackJob(ctx, job, payload.remote, request)
 		} else {
 			err = postRemoteStackAction(ctx, payload.remote, request)
@@ -443,6 +489,11 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 	} else if err := s.runLocalStackAction(ctx, cfg, payload, job); err != nil {
 		return err
 	}
+	s.completeStackAction(payload)
+	return nil
+}
+
+func (s *Server) completeStackAction(payload parsedStackActionRequest) {
 	if appliesStackConfiguration(payload.Action) {
 		if err := recordStackApplication(payload); err != nil {
 			s.addLog("warn", fmt.Sprintf("stack %s: unable to store applied configuration status", payload.Name))
@@ -453,7 +504,6 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 			s.addLog("warn", fmt.Sprintf("stack %s remove cleanup failed: %s", payload.Name, err.Error()))
 		}
 	}
-	return nil
 }
 
 func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, job *stackJob) error {
@@ -473,6 +523,22 @@ func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, pay
 // runRemoteStackJob starts the action as a job on the agent and polls it until
 // it finishes. Agents without the job API fall back to the synchronous call.
 func (s *Server) runRemoteStackJob(ctx context.Context, job *stackJob, remote config.RemoteServer, request stackActionRequest) error {
+	identify := job.remoteIDKnown
+	job.remoteIDKnown = nil
+	if validStackJobID(job.id) {
+		if instance := remoteStackSubmissionInstance(ctx, remote); instance != "" {
+			request.SubmissionID, request.AgentInstance = job.id, instance
+			// The agent will use this ID, even if its first response is lost.
+			if identify != nil {
+				identify(job.id)
+			}
+			started, err := submitRemoteStackJob(ctx, remote, request)
+			if err != nil {
+				return err
+			}
+			return resumeRemoteStackJob(ctx, job, remote, started.ID, started.Stage)
+		}
+	}
 	startCtx, cancel := context.WithTimeout(ctx, stackJobStartTimeout)
 	started, err := startRemoteStackJob(startCtx, remote, request)
 	cancel()
@@ -482,13 +548,36 @@ func (s *Server) runRemoteStackJob(ctx context.Context, job *stackJob, remote co
 		return postRemoteStackAction(ctx, remote, request)
 	}
 	if err != nil {
+		if errors.Is(err, errStackJobUnconfirmed) {
+			return err
+		}
 		return stackContextError(ctx, err)
 	}
+	if started.ID == "" {
+		return errStackJobUnconfirmed
+	}
+	if identify != nil {
+		identify(started.ID)
+	}
+	return resumeRemoteStackJob(ctx, job, remote, started.ID, started.Stage)
+}
+
+func resumeRemoteStackJob(ctx context.Context, job *stackJob, remote config.RemoteServer, id, stage string) error {
 	job.setRemoteExtender(func(extendCtx context.Context) error {
-		return extendRemoteStackJob(extendCtx, remote, started.ID)
+		return extendRemoteStackJob(extendCtx, remote, id)
 	})
-	job.setStage(started.Stage)
-	return pollRemoteStackJob(ctx, remote, started.ID, job)
+	job.setStage(stage)
+	err := pollRemoteStackJob(ctx, remote, id, job)
+	if errors.Is(err, errStackActionTimedOut) {
+		job.disableExtension()
+		recheck, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err = pollRemoteStackJob(recheck, remote, id, job)
+		if errors.Is(err, errStackActionTimedOut) {
+			return errStackJobUnconfirmed
+		}
+	}
+	return err
 }
 
 // pollRemoteStackJob tolerates transient status failures because slow agents
@@ -511,10 +600,14 @@ func pollRemoteStackJob(ctx context.Context, remote config.RemoteServer, id stri
 		view, err := getRemoteStackJob(statusCtx, remote, id)
 		cancel()
 		if errors.Is(err, errStackJobNotFound) {
-			return errors.New("remote agent no longer tracks the stack job (agent restarted?)")
+			return fmt.Errorf("%w: the agent no longer tracks this job", errStackJobUnconfirmed)
 		}
 		if err != nil {
 			lastErr = err
+			continue
+		}
+		if view.ID != "" && view.ID != id {
+			lastErr = errors.New("agent returned a different stack job")
 			continue
 		}
 		lastErr = nil
@@ -534,16 +627,23 @@ func pollRemoteStackJob(ctx context.Context, remote config.RemoteServer, id stri
 func startRemoteStackJob(ctx context.Context, remote config.RemoteServer, request stackActionRequest) (stackJobView, error) {
 	resp, err := doRemoteStackRequest(ctx, remote, http.MethodPost, "/api/stacks/jobs", request)
 	if err != nil {
-		return stackJobView{}, err
+		return stackJobView{}, errStackJobUnconfirmed
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 		return stackJobView{}, errRemoteStackJobsUnsupported
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 500 {
+			return stackJobView{}, errStackJobUnconfirmed
+		}
 		return stackJobView{}, remoteStackResponseError(resp)
 	}
-	return decodeStackJobView(resp)
+	view, err := decodeStackJobView(resp)
+	if err != nil {
+		return stackJobView{}, errStackJobUnconfirmed
+	}
+	return view, nil
 }
 
 func getRemoteStackJob(ctx context.Context, remote config.RemoteServer, id string) (stackJobView, error) {

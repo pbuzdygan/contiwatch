@@ -230,7 +230,7 @@ func TestRunRemoteStackJobFallsBackToSynchronousActionForOldAgents(t *testing.T)
 	}))
 	defer agent.Close()
 	s := &Server{stackJobs: newStackJobManager()}
-	job := &stackJob{extendable: true, status: stackJobRunning}
+	job := &stackJob{id: "0123456789abcdef0123456789abcdef", extendable: true, status: stackJobRunning}
 
 	err := s.runRemoteStackJob(context.Background(), job, config.RemoteServer{URL: agent.URL}, stackActionRequest{Name: "web", Action: "down"})
 

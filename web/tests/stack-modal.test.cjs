@@ -444,6 +444,15 @@ test("An unknown job is unconfirmed and a PIN interruption retains the reference
   assert.equal(c.readStoredStackJobs().length, 0);
 });
 
+test("A recovered job with an unconfirmed outcome clears the stored reference", async () => {
+  const { context: c } = fixture();
+  const reference = { id: "5".repeat(32), name: "app", action: "redeploy", scope: "remote:test" };
+  c.rememberStackJob(reference);
+  c.fetchJSON = async () => ({ id: reference.id, status: "unconfirmed" });
+  await assert.rejects(c.waitForStackJob(reference), { code: "stack_job_unconfirmed" });
+  assert.equal(c.readStoredStackJobs().length, 0);
+});
+
 test("A completed apply job marks only the newer saved file as pending", async () => {
   const { context: c, persisted } = fixture();
   c.containersSelectedScope = "remote:test";

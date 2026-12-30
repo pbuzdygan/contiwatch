@@ -8350,7 +8350,7 @@ async function waitForStackJob(reference, initialJob = null, onProgress) {
       if (tracker.job || failures > 0) await delay(STACK_JOB_POLL_INTERVAL_MS);
       try {
         const job = await fetchJSON(`/api/stacks/jobs?id=${encodeURIComponent(id)}`);
-        if (job?.id !== id || !["running", "succeeded", "failed"].includes(job.status)) {
+        if (job?.id !== id || !["running", "succeeded", "failed", "unconfirmed"].includes(job.status)) {
           throw new Error("Invalid stack job status.");
         }
         tracker.job = job;
@@ -8372,6 +8372,11 @@ async function waitForStackJob(reference, initialJob = null, onProgress) {
     activeStackJobPolls.delete(id);
     removeToast(warningId);
     removeToast(progressId);
+  }
+  if (tracker.job.status === "unconfirmed") {
+    throw Object.assign(new Error(`${target}: ${action} result unconfirmed. Check the stack state.`), {
+      code: "stack_job_unconfirmed",
+    });
   }
   if (tracker.job.status !== "succeeded") {
     if (onProgress) onProgress(tracker.job);
