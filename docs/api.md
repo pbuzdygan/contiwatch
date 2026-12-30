@@ -119,6 +119,8 @@ Stack detail includes per-file save times (`updated_at` and optional `env_update
 
 Remote jobs capture the stored Compose and optional `.env` files before acceptance. A save for the same project can return `409` while files are being captured, during a local action, or during a stack removal. The original controller/agent request shape is retained.
 
+Stack detail and save responses include an overall `apply_status` and `file_apply_status` with separate `compose` and `env` values. A status is `applied` when the saved state matches the last confirmed Compose up or Redeploy, `pending` when it differs, and `unknown` when there is no confirmation at that level. The controller records the inputs used by the successful action, including when a legacy agent runs it synchronously. An older combined record can confirm both files if both match. Otherwise the individual file states stay unknown until a subsequent successful application.
+
 ## Events and notifications
 
 | Method | Route | Contract |

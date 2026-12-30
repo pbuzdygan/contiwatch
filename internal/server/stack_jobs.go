@@ -335,7 +335,7 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request) {
 	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, errStackFilesInUse) {
+		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err)
@@ -442,6 +442,11 @@ func (s *Server) executeStackAction(ctx context.Context, cfg config.Config, payl
 		}
 	} else if err := s.runLocalStackAction(ctx, cfg, payload, job); err != nil {
 		return err
+	}
+	if appliesStackConfiguration(payload.Action) {
+		if err := recordStackApplication(payload); err != nil {
+			s.addLog("warn", fmt.Sprintf("stack %s: unable to store applied configuration status", payload.Name))
+		}
 	}
 	if payload.Action == "rm" {
 		if err := deleteStackDir(payload.serverName, payload.Name); err != nil {

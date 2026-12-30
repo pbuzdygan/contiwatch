@@ -45,14 +45,16 @@ type stacksResponse struct {
 }
 
 type stackDetailResponse struct {
-	Scope        string            `json:"scope"`
-	Name         string            `json:"name"`
-	ComposeYml   string            `json:"compose_yaml"`
-	Env          string            `json:"env"`
-	HasEnv       bool              `json:"has_env"`
-	UpdatedAt    string            `json:"updated_at"`
-	EnvUpdatedAt string            `json:"env_updated_at,omitempty"`
-	History      *stackFileHistory `json:"history,omitempty"`
+	Scope           string               `json:"scope"`
+	Name            string               `json:"name"`
+	ComposeYml      string               `json:"compose_yaml"`
+	Env             string               `json:"env"`
+	HasEnv          bool                 `json:"has_env"`
+	UpdatedAt       string               `json:"updated_at"`
+	EnvUpdatedAt    string               `json:"env_updated_at,omitempty"`
+	ApplyStatus     string               `json:"apply_status"`
+	FileApplyStatus stackFileApplyStatus `json:"file_apply_status"`
+	History         *stackFileHistory    `json:"history,omitempty"`
 }
 
 type stackSaveRequest struct {
@@ -170,6 +172,9 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	s.stackEditorMu.RLock()
 	detail, err := loadStackEditorDetail(root, name)
+	if err == nil {
+		setStackApplyStatus(root, serverType, &detail)
+	}
 	s.stackEditorMu.RUnlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -245,6 +250,9 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	s.stackEditorMu.Lock()
 	detail, err := saveStackEditorFiles(root, payload)
+	if err == nil {
+		setStackApplyStatus(root, serverType, &detail)
+	}
 	s.stackEditorMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -255,6 +263,7 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		"name": payload.Name, "saved_at": time.Now().Format(time.RFC3339),
 		"server": serverName, "scope": payload.Scope,
 		"updated_at": detail.UpdatedAt, "env_updated_at": detail.EnvUpdatedAt, "history": detail.History,
+		"apply_status": detail.ApplyStatus, "file_apply_status": detail.FileApplyStatus,
 	})
 }
 
@@ -304,7 +313,7 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, errStackFilesInUse) {
+		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err)
@@ -327,9 +336,10 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 // resolved target server (controller mode only).
 type parsedStackActionRequest struct {
 	stackActionRequest
-	serverType string
-	serverName string
-	remote     config.RemoteServer
+	serverType   string
+	serverName   string
+	remote       config.RemoteServer
+	applyDigests stackFileDigests
 }
 
 // decodeStackActionRequest reads and validates a stack action request body.

@@ -287,6 +287,8 @@ const stackHistoryComposeStatus = document.getElementById("stack-history-compose
 const stackHistoryEnvStatus = document.getElementById("stack-history-env-status");
 let stackHistoryDetail = {};
 const stackModalOperationEl = document.getElementById("stack-modal-operation");
+const stackComposeApplyStatus = document.getElementById("stack-compose-apply-status");
+const stackEnvApplyStatus = document.getElementById("stack-env-apply-status");
 
 let currentScanController = null;
 let currentView = "status";
@@ -427,6 +429,8 @@ let stackModalSaving = false;
 let stackModalLoadFailed = false;
 let stackModalActionInProgress = "";
 let stackModalSavedValues = null;
+let stackModalScope = "";
+let stackFileApplyDetail = {};
 let serverHealthAbort = null;
 let pinGuardEnabled = false;
 let pinGuardUnlocked = true;
@@ -1120,7 +1124,10 @@ function initComposeEditor() {
       body: JSON.stringify(payload),
       signal,
     }),
-    onChange: () => clearStackModalError(),
+    onChange: () => {
+      clearStackModalError();
+      updateStackApplyIcons();
+    },
     mode: "yaml",
     lint: true,
   });
@@ -1224,7 +1231,50 @@ function setStackModalOperation(action, message, variant = "") {
   stackModalOperationEl.className = `stack-modal-operation${variant ? ` is-${variant}` : ""}${text ? "" : " hidden"}`;
 }
 
+function setStackApplyStatus(detail = {}) {
+  const fallback = detail.apply_status === "applied" ? "applied" : "unknown";
+  stackFileApplyDetail = detail.file_apply_status || { compose: fallback, env: fallback };
+  updateStackApplyIcons();
+}
+
+function updateStackApplyIcons() {
+  const saved = stackModalSavedValues;
+  const messages = {
+    applied: "Used in last successful deployment",
+    pending: "Awaiting deployment",
+    unknown: "Apply status unknown",
+    draft: "Unsaved changes",
+  };
+  const icons = [
+    [stackComposeApplyStatus, "docker-compose.yml", "compose", saved && saved.compose !== getComposeValue()],
+    [stackEnvApplyStatus, ".env", "env", saved && (saved.env !== getEnvValue() || saved.useEnv !== shouldSaveStackEnv())],
+  ];
+  for (const [icon, name, file, dirty] of icons) {
+    if (!icon) continue;
+    const state = dirty ? "draft" : stackFileApplyDetail[file];
+    const message = Object.hasOwn(messages, state) ? messages[state] : messages.unknown;
+    icon.dataset.state = state || "unknown";
+    icon.dataset.tooltip = message;
+    icon.setAttribute("aria-label", `${name}: ${message}`);
+    if (tooltipTarget === icon) showTooltip(icon);
+  }
+}
+
+async function refreshStackApplyStatus({ scope, name, action }) {
+  if (action !== "up" && action !== "redeploy") return;
+  const saved = stackModalSavedValues;
+  if (!saved || scope !== stackModalScope || name !== saved.name) return;
+  let detail;
+  try {
+    detail = await fetchJSON(`/api/stacks/get?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(name)}`);
+  } catch {
+    // The operation succeeded, but its saved configuration status is unavailable.
+  }
+  if (saved === stackModalSavedValues && scope === stackModalScope) setStackApplyStatus(detail || {});
+}
+
 function updateStackEnvDeleteButton() {
+  updateStackApplyIcons();
   const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
   if (stackEnvRemoval) stackEnvRemoval.classList.toggle("hidden", !stackEnvDeletePending);
   if (stackEnvUndo) stackEnvUndo.disabled = busy || !stackEnvDeletePending;
@@ -1341,6 +1391,7 @@ function loadPreviousStackFile(file) {
     updateStackEnvDeleteButton();
   } else {
     setComposeValue(previous.content);
+    updateStackApplyIcons();
     if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
   }
   clearStackModalError();
@@ -1355,6 +1406,7 @@ async function openStackModal(name = "") {
     return;
   }
   editingStackName = name ? String(name) : "";
+  stackModalScope = scope;
   if (stackModalTitle) {
     stackModalTitle.textContent = editingStackName ? `Edit stack: ${editingStackName}` : "New stack";
   }
@@ -1376,6 +1428,7 @@ async function openStackModal(name = "") {
   updateStackEnvDeleteButton();
   clearStackModalError();
   stackModalSavedValues = getStackModalValues();
+  setStackApplyStatus();
   setStackEditorView(stackEditorView);
   stackModal.classList.remove("hidden");
   stackModal.setAttribute("aria-hidden", "false");
@@ -1389,6 +1442,7 @@ async function openStackModal(name = "") {
         stackEnvExists = Boolean(payload.has_env);
         setStackHistory(payload);
         stackModalSavedValues = getStackModalValues();
+        setStackApplyStatus(payload);
         updateStackEnvDeleteButton();
         if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
         clearStackModalError();
@@ -1448,6 +1502,7 @@ function closeStackModal({ discardChanges = false } = {}) {
   stackModal.setAttribute("aria-hidden", "true");
   editingStackName = "";
   stackModalSavedValues = null;
+  stackModalScope = "";
 }
 
 async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {}) {
@@ -1509,6 +1564,7 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
     stackEnvDeleteConfirming = false;
     updateStackEnvDeleteButton();
     stackModalSavedValues = getStackModalValues();
+    setStackApplyStatus(saved || {});
     await refreshStacks({ silent: true });
     stackModalSaving = false;
     updateStackModalBusyState();
@@ -8323,6 +8379,7 @@ async function waitForStackJob(reference, initialJob = null, onProgress) {
     const message = tracker.job.error || "Stack action failed.";
     throw new Error(stage ? `${stage} · ${message}` : message);
   }
+  await refreshStackApplyStatus(reference);
   return tracker.job;
 }
 
@@ -10158,6 +10215,7 @@ stackEnvUndo?.addEventListener("click", () => {
 if (stackComposeInput) {
   stackComposeInput.addEventListener("input", () => {
     clearStackModalError();
+    updateStackApplyIcons();
   });
 }
 if (stackEnvInput) {
@@ -10166,6 +10224,16 @@ if (stackEnvInput) {
     if (stackEnvDeletePending) stackEnvDeletePending = false;
     stackEnvDeleteConfirming = false;
     updateStackEnvDeleteButton();
+  });
+}
+
+for (const icon of [stackComposeApplyStatus, stackEnvApplyStatus]) {
+  icon?.addEventListener("focus", () => {
+    tooltipTarget = icon;
+    showTooltip(icon);
+  });
+  icon?.addEventListener("blur", () => {
+    if (tooltipTarget === icon) hideTooltip();
   });
 }
 

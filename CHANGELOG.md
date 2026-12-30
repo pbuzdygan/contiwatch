@@ -20,6 +20,7 @@
 ### New features
 
 - Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.
+- Stack editor: show an apply status icon beside each file name. A newer Compose or `.env` version saved during a remote job stays pending after that job succeeds.
 
 ## v1.3.6
 

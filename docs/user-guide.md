@@ -39,6 +39,8 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 
 The stack editor opens with both file panels by default. Use the split icon in the toolbar to switch between both files and the last expanded file. The width icon in a file header expands that file or returns to the split view.
 
+The icon beside each file name is green when its saved version was used by the last successful Compose up or Redeploy, orange when its saved changes are pending, and muted when the editor has an unsaved draft or has no deployment confirmation. Hover over the icon or focus it to read the status. A save during a remote job can leave a newer file pending after that job succeeds. The status is independent of whether services are currently running.
+
 ### Previous file versions
 
 Each stack can retain one previous Compose file and one previous `.env` independently. Both options are off by default. Use the **Enable version history** or **Disable version history** icon for the relevant file, then click **Save**. The history icon beside it loads the previous version when one is available. A successful save updates the previous version only for an enabled file whose contents or presence changed. Disabling an option and saving removes that file's previous version from Contiwatch. Backups have their own retention.

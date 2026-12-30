@@ -1372,7 +1372,12 @@
           <div class="stack-editor-grid">
             <section class="stack-editor-main stack-file-panel" aria-label="Compose file">
               <div class="stack-editor-heading">
-                <label for="stack-compose-input">docker-compose.yml</label>
+                <div class="stack-file-label">
+                  <span id="stack-compose-apply-status" class="stack-file-apply-status has-tooltip" role="img" tabindex="0" aria-label="docker-compose.yml: Apply status unknown">
+                    <span class="icon-action icon-stack-check" aria-hidden="true"></span>
+                  </span>
+                  <label for="stack-compose-input">docker-compose.yml</label>
+                </div>
                 <div class="stack-editor-heading-actions">
                   <button id="stack-compose-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
                     <span class="icon-action icon-text-wrap" aria-hidden="true"></span>
@@ -1397,7 +1402,12 @@
             </section>
             <section class="stack-editor-env stack-file-panel" aria-label="Environment file">
               <div class="stack-editor-heading">
-                <label for="stack-env-input">.env</label>
+                <div class="stack-file-label">
+                  <span id="stack-env-apply-status" class="stack-file-apply-status has-tooltip" role="img" tabindex="0" aria-label=".env: Apply status unknown">
+                    <span class="icon-action icon-stack-check" aria-hidden="true"></span>
+                  </span>
+                  <label for="stack-env-input">.env</label>
+                </div>
                 <div class="stack-editor-heading-actions">
                   <button id="stack-env-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
                     <span class="icon-action icon-text-wrap" aria-hidden="true"></span>

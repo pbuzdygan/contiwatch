@@ -166,11 +166,36 @@ func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackAction
 	if s.agentMode {
 		return payload, func() {}, nil
 	}
+	// Serialize synchronous and background actions while allowing remote saves.
+	key := filepath.Join(payload.serverName, payload.Name)
+	if _, loaded := s.stackActionsInUse.LoadOrStore(key, struct{}{}); loaded {
+		return payload, nil, errStackJobConflict
+	}
+	prepared, releaseFiles, err := s.prepareStackActionFiles(cfg, payload, load)
+	if err != nil {
+		s.stackActionsInUse.Delete(key)
+		return prepared, nil, err
+	}
+	return prepared, func() {
+		releaseFiles()
+		s.stackActionsInUse.Delete(key)
+	}, nil
+}
+
+func (s *Server) prepareStackActionFiles(cfg config.Config, payload parsedStackActionRequest, load func(string, string) (stackDetailResponse, error)) (parsedStackActionRequest, func(), error) {
 	release, err := s.reserveStackFiles(payload.serverName, payload.Name)
 	if err != nil {
 		return payload, nil, err
 	}
 	if payload.serverType == "local" {
+		if appliesStackConfiguration(payload.Action) {
+			snapshot, err := load(payload.serverName, payload.Name)
+			if err != nil {
+				release()
+				return payload, nil, err
+			}
+			payload.applyDigests = stackConfigurationFileDigests(snapshot)
+		}
 		return payload, release, nil
 	}
 
@@ -188,6 +213,9 @@ func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackAction
 	payload.ComposeYml = snapshot.ComposeYml
 	payload.Env = snapshot.Env
 	payload.UseEnv = snapshot.HasEnv
+	if appliesStackConfiguration(payload.Action) {
+		payload.applyDigests = stackConfigurationFileDigests(snapshot)
+	}
 	if payload.Action == "rm" {
 		// Successful removal also deletes the stored project.
 		return payload, release, nil

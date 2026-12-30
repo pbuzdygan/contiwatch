@@ -2399,6 +2399,11 @@ input::placeholder {
   mask-image: url("/icons/ui/stack.svg");
 }
 
+.icon-stack-check {
+  -webkit-mask-image: url("/icons/ui/stack-check.svg");
+  mask-image: url("/icons/ui/stack-check.svg");
+}
+
 .icon-polaroid {
   -webkit-mask-image: url("/icons/ui/polaroid.svg");
   mask-image: url("/icons/ui/polaroid.svg");
@@ -6072,6 +6077,30 @@ input::placeholder {
   margin: 0;
   white-space: nowrap;
   font-weight: 600;
+}
+
+.stack-file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.stack-file-apply-status {
+  display: inline-flex;
+  color: var(--color-text-muted);
+}
+
+.stack-file-apply-status .icon-action {
+  width: 18px;
+  height: 18px;
+}
+
+.stack-file-apply-status[data-state="applied"] {
+  color: color-mix(in srgb, var(--status-success) 75%, var(--color-text));
+}
+
+.stack-file-apply-status[data-state="pending"] {
+  color: color-mix(in srgb, var(--status-warning) 65%, var(--color-text));
 }
 
 .stack-file-panel .stack-editor,

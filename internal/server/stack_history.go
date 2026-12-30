@@ -150,6 +150,7 @@ func saveStackEditorFiles(root *os.Root, payload stackSaveRequest) (stackDetailR
 		}
 	}
 	result.History = &history
+	result.ComposeYml, result.Env, result.HasEnv = compose.Content, env.Content, env.Present
 	setStackFileDates(root, &result)
 	return result, nil
 }

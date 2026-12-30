@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, "../static/app.js"), "utf8")
 const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
-  "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation",
+  "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation", "setStackApplyStatus", "updateStackApplyIcons", "refreshStackApplyStatus",
   "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "readStoredStackJobs", "writeStoredStackJobs", "rememberStackJob", "waitForStackJob", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
@@ -56,7 +56,7 @@ function fixture() {
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split", stackEditorLastFile: "compose",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
-    stackModalActionInProgress: "", stackModalSavedValues: null, stackHistoryDetail: {}, tooltipTarget: null,
+    stackModalActionInProgress: "", stackModalSavedValues: null, stackModalScope: "", stackFileApplyDetail: {}, stackHistoryDetail: {}, tooltipTarget: null,
     composeEditor: null, envEditor: null,
     isValidStackName: (name) => /^[A-Za-z0-9_-]+$/.test(name),
     showToast() {}, notify() {}, refreshStacks: async () => {},
@@ -77,7 +77,7 @@ function fixture() {
     "stackModal", "stackModalTitle", "stackModalClose", "stackModalCancel", "stackModalSave",
     "stackModalSaveIcon", "stackModalComposeUp", "stackModalComposeDown", "stackModalRedeploy",
     "stackModalRestart", "stackNameRow", "stackNameInput", "stackComposeInput", "stackEnvInput",
-    "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackViewSplitBtn",
+    "stackEnvDeleteBtn", "stackModalErrorEl", "stackModalOperationEl", "stackComposeApplyStatus", "stackEnvApplyStatus", "stackViewSplitBtn",
     "stackComposeExpandBtn", "stackEnvExpandBtn", "stackKeepCompose", "stackKeepEnv",
     "stackRestoreCompose", "stackRestoreEnv", "stackHistoryComposeStatus", "stackHistoryEnvStatus",
     "stackEnvDeleteIcon", "stackEnvRemoval", "stackEnvUndo", "stackHistoryComposeSaved", "stackHistoryEnvSaved",
@@ -442,6 +442,32 @@ test("An unknown job is unconfirmed and a PIN interruption retains the reference
   c.fetchJSON = async () => { throw Object.assign(new Error("Not found"), { status: 404 }); };
   await assert.rejects(c.waitForStackJob(reference), { code: "stack_job_unconfirmed" });
   assert.equal(c.readStoredStackJobs().length, 0);
+});
+
+test("A completed apply job marks only the newer saved file as pending", async () => {
+  const { context: c, persisted } = fixture();
+  c.containersSelectedScope = "remote:test";
+  await c.openStackModal("app");
+  assert.equal(c.stackComposeApplyStatus.dataset.tooltip, "Apply status unknown");
+  const reference = { id: "4".repeat(32), name: "app", action: "redeploy", scope: "remote:test" };
+  c.fetchJSON = async (url) => {
+    assert.equal(url, "/api/stacks/get?scope=remote%3Atest&name=app");
+    return { ...persisted(), env: "KEY=newer", file_apply_status: { compose: "applied", env: "pending" } };
+  };
+  await c.waitForStackJob(reference, { id: reference.id, status: "succeeded" });
+  assert.equal(c.stackComposeApplyStatus.dataset.state, "applied");
+  assert.equal(c.stackEnvApplyStatus.dataset.state, "pending");
+  assert.equal(c.stackComposeApplyStatus.dataset.tooltip, "Used in last successful deployment");
+  assert.equal(c.stackEnvApplyStatus.dataset.tooltip, "Awaiting deployment");
+  assert.equal(c.stackEnvApplyStatus.getAttribute("aria-label"), ".env: Awaiting deployment");
+  assert.equal(c.stackEnvInput.value, "KEY=old");
+  await assert.rejects(c.waitForStackJob(reference, { id: reference.id, status: "failed" }), /Stack action failed/);
+  assert.equal(c.stackEnvApplyStatus.dataset.state, "pending");
+  c.stackComposeInput.value += "\n# draft";
+  c.updateStackApplyIcons();
+  assert.equal(c.stackComposeApplyStatus.dataset.state, "draft");
+  assert.equal(c.stackComposeApplyStatus.dataset.tooltip, "Unsaved changes");
+  assert.equal(c.stackEnvApplyStatus.dataset.state, "pending");
 });
 
 test("Polling failures keep the job available for a later reconnect", async () => {

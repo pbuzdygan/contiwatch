@@ -283,13 +283,16 @@ func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
 	save, err := s.reserveStackFiles("test", "app")
 	if err != nil {
 		t.Fatalf("remote action should allow a save after accepting its snapshot: %v", err)
 	}
 	saved = stackDetailResponse{ComposeYml: "compose B"}
 	save()
+	if _, _, err := s.prepareStackAction(cfg, payload, load); !errors.Is(err, errStackJobConflict) {
+		t.Fatalf("want conflict for a second action while the first is running, got %v", err)
+	}
+	release()
 	second, release, err := s.prepareStackAction(cfg, payload, load)
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +304,10 @@ func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
 	if second.ComposeYml != "compose B" || second.UseEnv || second.Env != "" {
 		t.Fatalf("second action did not pick up the save: %+v", second.stackActionRequest)
 	}
+	if first.applyDigests != stackConfigurationFileDigests(stackDetailResponse{ComposeYml: "compose A", Env: "KEY=A", HasEnv: true}) ||
+		second.applyDigests != stackConfigurationFileDigests(saved) {
+		t.Fatal("apply records must use their own accepted inputs")
+	}
 }
 
 func TestLocalStackActionReservesOnlyItsStackFiles(t *testing.T) {
@@ -309,7 +316,10 @@ func TestLocalStackActionReservesOnlyItsStackFiles(t *testing.T) {
 		serverType: "local", serverName: "test",
 		stackActionRequest: stackActionRequest{Name: "app", Action: "redeploy"},
 	}
-	_, release, err := s.prepareStackAction(config.Config{}, payload, nil)
+	load := func(_, _ string) (stackDetailResponse, error) {
+		return stackDetailResponse{ComposeYml: "services: {}"}, nil
+	}
+	_, release, err := s.prepareStackAction(config.Config{}, payload, load)
 	if err != nil {
 		t.Fatal(err)
 	}
