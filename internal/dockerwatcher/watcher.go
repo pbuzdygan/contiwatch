@@ -19,6 +19,7 @@ import (
 
 	"contiwatch/internal/config"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -1607,27 +1608,29 @@ func isDockerGeneratedHostname(hostname string) bool {
 }
 
 func (w *Watcher) TriggerSelfUpdate(ctx context.Context, containerID string) error {
-	return w.triggerSelfUpdate(ctx, containerID, nil)
+	return w.TriggerSelfUpdateWithLogs(ctx, containerID, nil)
 }
 
 func (w *Watcher) TriggerSelfUpdateWithLogs(ctx context.Context, containerID string, logFn func(level, message string)) error {
-	return w.triggerSelfUpdate(ctx, containerID, logFn)
+	_, err := w.StartSelfUpdateHelper(ctx, containerID, logFn)
+	return err
 }
 
-func (w *Watcher) triggerSelfUpdate(ctx context.Context, containerID string, logFn func(level, message string)) error {
+// StartSelfUpdateHelper returns the helper ID even if its start response is lost.
+func (w *Watcher) StartSelfUpdateHelper(ctx context.Context, containerID string, logFn func(level, message string)) (string, error) {
 	inspect, err := w.inspectContainer(ctx, containerID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	imageRef := ""
 	if inspect.Config != nil {
 		imageRef = inspect.Config.Image
 	}
 	if imageRef == "" {
-		return errors.New("missing image reference")
+		return "", errors.New("missing image reference")
 	}
 	if err := w.pullImage(ctx, imageRef); err != nil {
-		return err
+		return "", err
 	}
 
 	nameSuffix := containerID
@@ -1661,16 +1664,46 @@ func (w *Watcher) triggerSelfUpdate(ctx context.Context, containerID string, log
 
 	created, err := w.client.ContainerCreate(ctx, client.ContainerCreateOptions{Config: helperConfig, HostConfig: helperHost, Name: helperName})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := w.client.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
-		return err
+		return created.ID, err
 	}
 	if logFn != nil {
 		logFn("info", fmt.Sprintf("self-update helper started: %s", helperName))
 		go w.streamContainerLogs(created.ID, logFn)
 	}
-	return nil
+	return created.ID, nil
+}
+
+// WaitForSelfUpdateHelper keeps a failed Docker status request from releasing
+// the Compose gate while the helper may still replace the agent.
+func (w *Watcher) WaitForSelfUpdateHelper(id string, cancelUnstarted bool) {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		inspect, err := w.inspectContainer(ctx, id)
+		if err == nil && inspect.State != nil {
+			switch inspect.State.Status {
+			case container.StateExited, container.StateDead:
+				cancel()
+				return
+			case container.StateCreated:
+				if cancelUnstarted {
+					// A non-forced remove cannot remove an already running helper.
+					_, err = w.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{})
+					if err == nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}
+		cancel()
+		if errdefs.IsNotFound(err) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 type logLineWriter struct {

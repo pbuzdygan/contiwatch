@@ -427,6 +427,7 @@ let stackEnvDeleteConfirming = false;
 let stackModalLoading = false;
 let stackModalSaving = false;
 let stackModalLoadFailed = false;
+let stackModalProjectConflict = "";
 let stackModalActionInProgress = "";
 let stackModalSavedValues = null;
 let stackModalScope = "";
@@ -1196,7 +1197,7 @@ function setStackModalLoading(loading) {
 
 function updateStackModalBusyState() {
   const isBusy = stackModalLoading || stackModalSaving || Boolean(stackModalActionInProgress);
-  [stackModalSave, stackModalSaveIcon, stackModalComposeUp, stackModalComposeDown, stackModalRedeploy, stackModalRestart]
+  [stackModalSave, stackModalSaveIcon]
     .filter(Boolean)
     .forEach((button) => { button.disabled = isBusy || stackModalLoadFailed; });
   [stackModalClose, stackModalCancel].filter(Boolean)
@@ -1216,6 +1217,7 @@ function updateStackModalBusyState() {
     [stackModalRestart, "restart"],
   ].forEach(([button, action]) => {
     if (!button) return;
+    button.disabled = isBusy || stackModalLoadFailed || Boolean(stackModalProjectConflict);
     const active = stackModalActionInProgress === action;
     button.classList.toggle("is-pulsing", active);
     button.setAttribute("aria-busy", active ? "true" : "false");
@@ -1424,6 +1426,7 @@ async function openStackModal(name = "") {
   stackEnvDeletePending = false;
   stackEnvDeleteConfirming = false;
   stackModalLoadFailed = false;
+  stackModalProjectConflict = "";
   if (!stackModalActionInProgress) setStackModalOperation("", "");
   updateStackEnvDeleteButton();
   clearStackModalError();
@@ -1446,6 +1449,8 @@ async function openStackModal(name = "") {
         updateStackEnvDeleteButton();
         if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
         clearStackModalError();
+        stackModalProjectConflict = payload.project_conflict || "";
+        if (stackModalProjectConflict) setStackModalOperation("", stackModalProjectConflict, "warning");
       }
     } catch (err) {
       stackModalLoadFailed = true;
@@ -1585,7 +1590,7 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
 }
 
 async function runStackActionFromModal(action) {
-  if (stackModalLoading || stackModalSaving || stackModalLoadFailed || stackModalActionInProgress) return;
+  if (stackModalLoading || stackModalSaving || stackModalLoadFailed || stackModalActionInProgress || stackModalProjectConflict) return;
   const scope = containersSelectedScope;
   if (!scope) {
     showToast("Select server first.");
@@ -6395,8 +6400,13 @@ function updateStackRow(entry, stack) {
   cells[0].appendChild(document.createTextNode(stack.name));
   cells[1].textContent = "";
   const optimistic = getStackStatusOverride(stack.name, stack);
-  cells[1].appendChild(buildStackStatusBadge(optimistic || stack.status));
-  cells[2].textContent = formatStackContainers(stack);
+  const badge = buildStackStatusBadge(stack.project_conflict ? "project_conflict" : optimistic || stack.status);
+  if (stack.project_conflict) {
+    badge.classList.add("has-tooltip");
+    badge.dataset.tooltip = stack.project_conflict;
+  }
+  cells[1].appendChild(badge);
+  cells[2].textContent = stack.project_conflict ? "—" : formatStackContainers(stack);
   const actionsCell = cells[3];
   let actionsWrap = actionsCell.querySelector(".containers-actions");
   if (!actionsWrap) {
@@ -6408,6 +6418,10 @@ function updateStackRow(entry, stack) {
     actionsWrap.innerHTML = "";
   }
   const editBtn = buildStackActionButton("icon-edit", "Edit stack", () => openStackModal(stack.name));
+  if (stack.project_conflict) {
+    actionsWrap.append(editBtn);
+    return;
+  }
   const upBtn = buildStackActionButton("icon-chevrons-up", "Compose up", () => runStackAction(stack.name, "up"), "btn-success");
   const downBtn = buildStackActionButton("icon-chevrons-down", "Compose down", () => runStackAction(stack.name, "down"), "btn-warning");
   const redeployBtn = buildStackActionButton(

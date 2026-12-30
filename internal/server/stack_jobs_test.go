@@ -279,7 +279,8 @@ func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
 	}
 	saved := stackDetailResponse{ComposeYml: "compose A", Env: "KEY=A", HasEnv: true}
 	load := func(_, _ string) (stackDetailResponse, error) { return saved, nil }
-	first, release, err := s.prepareStackAction(cfg, payload, load)
+	list := func(string) ([]stackSummary, error) { return []stackSummary{{Name: "app"}}, nil }
+	first, release, err := s.prepareStackAction(cfg, payload, load, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,11 +290,11 @@ func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
 	}
 	saved = stackDetailResponse{ComposeYml: "compose B"}
 	save()
-	if _, _, err := s.prepareStackAction(cfg, payload, load); !errors.Is(err, errStackJobConflict) {
+	if _, _, err := s.prepareStackAction(cfg, payload, load, list); !errors.Is(err, errStackJobConflict) {
 		t.Fatalf("want conflict for a second action while the first is running, got %v", err)
 	}
 	release()
-	second, release, err := s.prepareStackAction(cfg, payload, load)
+	second, release, err := s.prepareStackAction(cfg, payload, load, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +320,8 @@ func TestLocalStackActionReservesOnlyItsStackFiles(t *testing.T) {
 	load := func(_, _ string) (stackDetailResponse, error) {
 		return stackDetailResponse{ComposeYml: "services: {}"}, nil
 	}
-	_, release, err := s.prepareStackAction(config.Config{}, payload, load)
+	list := func(string) ([]stackSummary, error) { return []stackSummary{{Name: "app"}}, nil }
+	_, release, err := s.prepareStackAction(config.Config{}, payload, load, list)
 	if err != nil {
 		t.Fatal(err)
 	}

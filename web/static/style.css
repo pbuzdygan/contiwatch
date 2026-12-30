@@ -3875,7 +3875,8 @@ input::placeholder {
   border-color: rgba(148, 163, 184, 0.28);
 }
 
-.stack-status-partial {
+.stack-status-partial,
+.stack-status-project_conflict {
   background: rgba(75, 163, 217, 0.12);
   color: var(--status-info);
   border-color: rgba(75, 163, 217, 0.3);

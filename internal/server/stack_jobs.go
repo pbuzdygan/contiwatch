@@ -235,6 +235,7 @@ type stackJobSpec struct {
 	scope            string
 	timeout          time.Duration
 	submissionDigest *[32]byte
+	reserve          func() (func(), error)
 }
 
 // stackJobManager runs stack actions in the background so that slow hosts are
@@ -276,6 +277,14 @@ func (m *stackJobManager) startWithID(id string, startedAt time.Time, spec stack
 			return nil, errStackJobConflict
 		}
 	}
+	release := func() {}
+	if spec.reserve != nil {
+		var err error
+		release, err = spec.reserve()
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx, deadline := newExtendableDeadline(context.Background(), spec.timeout)
 	job := &stackJob{
 		id:               id,
@@ -291,6 +300,7 @@ func (m *stackJobManager) startWithID(id string, startedAt time.Time, spec stack
 	}
 	m.jobs[id] = job
 	go func() {
+		defer release()
 		err := run(ctx, job)
 		deadline.Stop()
 		job.finish(err)
@@ -368,21 +378,24 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, ide
 		payload.SubmissionID, payload.AgentInstance = "", ""
 	}
 	cfg := s.store.Get()
-	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
+	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail, listStacksOnDisk)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) {
+		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) || errors.Is(err, errStackProjectConflict) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err)
 		return
 	}
 	spec := stackJobSpec{
-		key:     payload.Scope + "/" + payload.Name,
+		key:     stackProjectKey(payload.serverName, payload.Name),
 		name:    payload.Name,
 		action:  payload.Action,
 		scope:   payload.Scope,
 		timeout: s.stackActionTimeout(payload),
+	}
+	if s.agentMode {
+		spec.reserve = s.agentCompose.reserveCompose
 	}
 	run := func(ctx context.Context, job *stackJob) error {
 		defer release()
@@ -404,7 +417,7 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, ide
 	if err != nil {
 		release()
 	}
-	if errors.Is(err, errStackJobConflict) {
+	if errors.Is(err, errStackJobConflict) || errors.Is(err, errAgentSelfUpdating) {
 		writeError(w, http.StatusConflict, err)
 		return
 	}

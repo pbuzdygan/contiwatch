@@ -62,7 +62,7 @@ Previews return `tz`, `now`, `next_runs`, and optional `error`. Invalid preview 
 | GET | `/api/status` | Last local/agent scan snapshot. |
 | GET | `/api/aggregate` | Controller local and remote status. |
 | POST | `/api/update/{container_id}` | Update a selected container. |
-| POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. |
+| POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. Returns `409` while a Compose operation or self-update is active. |
 
 ### Scan and update contracts
 
@@ -112,9 +112,13 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 | POST | `/api/stacks/jobs` | Same request body as stack action; returns `202` with a job or `409` if one already runs for that stack. |
 | GET | `/api/stacks/jobs?id={job}` | Job status: `running`, `succeeded`, `failed`, or `unconfirmed`, with error details where applicable. |
 | POST | `/api/stacks/jobs/extend` | Body `{"id":"{job}"}`; extend the timeout by 10 minutes, forwarded to remote agents. |
+
+New stack names that map to the same Compose project as another stored stack on the configured server return `409`. Existing colliding stacks include `project_conflict` in list and detail responses. Compose actions for these entries return `409` while their saved files remain accessible.
 | GET / POST | `/api/stacks/jobs/submission` | Agent only. GET returns the current process `instance`. POST accepts the stack action plus `agent_instance` and a 32-character hexadecimal `submission_id`, used as the job ID. |
 
 Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
+
+Agents return `409` for new synchronous and background Compose actions while their self-update helper may still replace them. Existing job status remains available while the agent is online.
 
 Stack detail includes per-file save times (`updated_at` and optional `env_updated_at`) and a `history` object with independent `keep_compose` and `keep_env` flags. A previous file, where present, is represented by `compose` or `env` with `content` and `present`. For `.env`, a previous entry with `present: false` represents an absent file. The save endpoint accepts optional `keep_previous_compose` and `keep_previous_env` booleans. Omitted flags preserve existing settings. Saving with a flag set to false clears that file's previous version. Stack detail and save responses containing file history use `Cache-Control: no-store`.
 

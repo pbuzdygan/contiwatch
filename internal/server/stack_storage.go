@@ -151,6 +151,30 @@ func replacePrivateStackFile(root *os.Root, name string, data []byte) error {
 
 var errStackFilesInUse = errors.New("stack files are in use; retry after the current save or action finishes")
 
+func (s *Server) saveManagedStack(serverType, serverName string, payload stackSaveRequest, list func(string) ([]stackSummary, error), open func(string, string, bool) (*os.Root, error)) (stackDetailResponse, error) {
+	// Serialize the collision check and file creation across differently named
+	// stacks that map to the same Compose project.
+	s.stackEditorMu.Lock()
+	defer s.stackEditorMu.Unlock()
+	stacks, err := list(serverName)
+	if err != nil {
+		return stackDetailResponse{}, err
+	}
+	if err := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(payload.Name)], payload.Name, true); err != nil {
+		return stackDetailResponse{}, err
+	}
+	root, err := open(serverName, payload.Name, true)
+	if err != nil {
+		return stackDetailResponse{}, err
+	}
+	defer root.Close()
+	detail, err := saveStackEditorFiles(root, payload)
+	if err == nil {
+		setStackApplyStatus(root, serverType, &detail)
+	}
+	return detail, err
+}
+
 // reserveStackFiles coordinates writers and action submission for a stored stack.
 // Local actions reserve the original directory because Compose can read .env
 // as both interpolation input and a service env_file in either redeploy step.
@@ -162,12 +186,21 @@ func (s *Server) reserveStackFiles(serverName, stackName string) (func(), error)
 	return func() { s.stackFilesInUse.Delete(key) }, nil
 }
 
-func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackActionRequest, load func(string, string) (stackDetailResponse, error)) (parsedStackActionRequest, func(), error) {
+func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackActionRequest, load func(string, string) (stackDetailResponse, error), list func(string) ([]stackSummary, error)) (parsedStackActionRequest, func(), error) {
 	if s.agentMode {
 		return payload, func() {}, nil
 	}
 	// Serialize synchronous and background actions while allowing remote saves.
-	key := filepath.Join(payload.serverName, payload.Name)
+	key := stackProjectKey(payload.serverName, payload.Name)
+	s.stackEditorMu.RLock()
+	stacks, err := list(payload.serverName)
+	s.stackEditorMu.RUnlock()
+	if err != nil {
+		return payload, nil, err
+	}
+	if err := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(payload.Name)], payload.Name, false); err != nil {
+		return payload, nil, err
+	}
 	if _, loaded := s.stackActionsInUse.LoadOrStore(key, struct{}{}); loaded {
 		return payload, nil, errStackJobConflict
 	}

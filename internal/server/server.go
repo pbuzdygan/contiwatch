@@ -71,6 +71,7 @@ type Server struct {
 	version               string
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
+	agentCompose          agentComposeGate
 	stackJobStateDir      string
 	stackFilesInUse       sync.Map
 	stackActionsInUse     sync.Map
@@ -1170,9 +1171,11 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errors.New("self update is only supported in agent mode"))
 			return
 		}
-		if err := s.watcher.TriggerSelfUpdateWithLogs(updateCtx, containerID, func(level, message string) {
-			s.addLog(level, fmt.Sprintf("self-update helper: %s", message))
-		}); err != nil {
+		if err := s.scheduleAgentSelfUpdate(updateCtx, containerID); err != nil {
+			if isAgentSelfUpdateConflict(err) {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
 			s.addLog("error", fmt.Sprintf("self update failed: %s: %v", containerID, err))
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -1205,6 +1208,10 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			result, err = s.updateRemoteContainer(updateCtx, remote, containerID, cfg.PruneDanglingImages)
 		}
 		if err != nil {
+			if selfUpdate && isAgentSelfUpdateConflict(err) {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
 			if selfUpdate && isRemoteUpdateDisconnect(err) {
 				result = dockerwatcher.UpdateResult{
 					ID:      containerID,
@@ -1335,9 +1342,11 @@ func (s *Server) handleSelfUpdate(w http.ResponseWriter, r *http.Request) {
 
 	updateCtx, cancel := context.WithTimeout(context.Background(), remoteUpdateTimeout)
 	defer cancel()
-	if err := s.watcher.TriggerSelfUpdateWithLogs(updateCtx, containerID, func(level, message string) {
-		s.addLog(level, fmt.Sprintf("self-update helper: %s", message))
-	}); err != nil {
+	if err := s.scheduleAgentSelfUpdate(updateCtx, containerID); err != nil {
+		if isAgentSelfUpdateConflict(err) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
 		s.addLog("error", fmt.Sprintf("self update failed: %v", err))
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -1700,6 +1709,14 @@ func (s *Server) updateRemoteSelfUpdate(ctx context.Context, remote config.Remot
 			Error string `json:"error"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&payload); err == nil && payload.Error != "" {
+			if resp.StatusCode == http.StatusConflict {
+				switch payload.Error {
+				case errAgentComposeBusy.Error():
+					return dockerwatcher.UpdateResult{}, errAgentComposeBusy
+				case errAgentSelfUpdating.Error():
+					return dockerwatcher.UpdateResult{}, errAgentSelfUpdating
+				}
+			}
 			return dockerwatcher.UpdateResult{}, errors.New(payload.Error)
 		}
 		return dockerwatcher.UpdateResult{}, fmt.Errorf("status %d", resp.StatusCode)

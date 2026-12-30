@@ -55,7 +55,7 @@ function fixture() {
     window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn(), confirm: () => assert.fail("Unexpected confirmation") },
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split", stackEditorLastFile: "compose",
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
-    stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false,
+    stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false, stackModalProjectConflict: "",
     stackModalActionInProgress: "", stackModalSavedValues: null, stackModalScope: "", stackFileApplyDetail: {}, stackHistoryDetail: {}, tooltipTarget: null,
     composeEditor: null, envEditor: null,
     isValidStackName: (name) => /^[A-Za-z0-9_-]+$/.test(name),
@@ -477,6 +477,18 @@ test("A completed apply job marks only the newer saved file as pending", async (
   assert.equal(c.stackComposeApplyStatus.dataset.state, "draft");
   assert.equal(c.stackComposeApplyStatus.dataset.tooltip, "Unsaved changes");
   assert.equal(c.stackEnvApplyStatus.dataset.state, "pending");
+});
+
+test("A colliding stack can be edited but cannot run Compose", async () => {
+  const { context: c } = fixture();
+  c.fetchJSON = async () => ({ compose_yaml: "services: {}", project_conflict: "Compose project name conflict" });
+  await c.openStackModal("Media");
+  assert.equal(c.stackModalOperationEl.textContent, "Compose project name conflict");
+  assert.equal(c.stackModalComposeUp.disabled, true);
+  assert.equal(c.stackModalRedeploy.disabled, true);
+  assert.equal(c.stackModalSave.disabled, false);
+  c.runStackAction = () => assert.fail("Conflicting stack must not run Compose");
+  await c.runStackActionFromModal("up");
 });
 
 test("Polling failures keep the job available for a later reconnect", async () => {

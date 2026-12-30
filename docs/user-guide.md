@@ -24,6 +24,8 @@ Settings → Menu visibility controls access to container management views and o
 
 The stack editor stores `docker-compose.yml` and an optional `.env` independently. The `.env` file is passed to Docker Compose for `${VARIABLE}` interpolation and placed next to the Compose file for local and remote operations.
 
+Contiwatch uses the same Compose project name when running actions and counting the project's containers. Stack names such as `Media` and `media` map to the same project on one configured server, so the second name cannot be created there. If both entries already exist, Contiwatch shows a project conflict and blocks Compose actions for both. You can still open and edit their saved files. The same project name can be used on separate servers.
+
 The editor does not add or remove service-level `env_file` entries. Add `env_file: .env` to a service only when all values should also be injected into its container environment. It is not required for Compose interpolation. Removing `.env` is an explicit, confirmed editor action.
 
 Validation evaluates the interpolated Compose model. Stack `.env` variables take precedence over same-named variables inherited from the Contiwatch process, preventing controller configuration from changing a managed stack accidentally.
@@ -72,5 +74,7 @@ It does not report live host CPU/RAM percentages or host filesystem free space, 
 ## Updates and agent self-update
 
 Update results include old, new, and applied image IDs for troubleshooting. Scan entries use `self=true` only for the container running the responding Contiwatch process. Controllers update that agent last and verify its post-restart status. Detection also uses Docker runtime metadata so a stale generated hostname does not route self-update through regular in-process recreation.
+
+An agent with a Compose action in progress defers self-update and reports that the update can be retried after Compose finishes. Once the agent starts its self-update, new Compose actions are rejected until the agent restarts or the helper exits. Existing Compose job status remains available while the agent is online.
 
 Legacy agents without the self marker are recognized conservatively by their Contiwatch image and agent-style container name. See [API update contracts](api.md#scan-and-update-contracts) for the helper endpoint and [installation](installation.md#published-images-and-upgrades) for deployment upgrades.

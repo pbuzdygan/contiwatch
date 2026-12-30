@@ -17,6 +17,8 @@
 - Container stacks: resume watching a background job after refreshing the same tab. If the controller no longer has the job, report the outcome as unconfirmed.
 - Container stacks: recover an acknowledged remote job after a controller restart by checking the original agent job ID. A lost agent job is reported as unconfirmed.
 - Container stacks: when the agent supports deduplication, retry a lost submission acknowledgement with the same job ID without running Compose twice. Older agents keep the existing submission path.
+- Container stacks: defer agent self-updates while Compose actions are running and reject new actions while an agent self-update is underway.
+- Container stacks: use the Compose project name to find containers and reject new stack names that map to an existing project on the selected server. Block actions on existing conflicting entries.
 - Stack editor: use one toolbar icon for split view and a width icon in each file header to focus that file or restore the split view.
 
 ### New features

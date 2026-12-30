@@ -32,6 +32,7 @@ var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 type stackSummary struct {
 	Name              string `json:"name"`
 	Status            string `json:"status"`
+	ProjectConflict   string `json:"project_conflict,omitempty"`
 	ContainersTotal   int    `json:"containers_total"`
 	ContainersRunning int    `json:"containers_running"`
 	ContainersStopped int    `json:"containers_stopped"`
@@ -55,6 +56,7 @@ type stackDetailResponse struct {
 	ApplyStatus     string               `json:"apply_status"`
 	FileApplyStatus stackFileApplyStatus `json:"file_apply_status"`
 	History         *stackFileHistory    `json:"history,omitempty"`
+	ProjectConflict string               `json:"project_conflict,omitempty"`
 }
 
 type stackSaveRequest struct {
@@ -176,6 +178,13 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 	detail, err := loadStackEditorDetail(root, name)
 	if err == nil {
 		setStackApplyStatus(root, serverType, &detail)
+		var stacks []stackSummary
+		stacks, err = listStacksOnDisk(serverName)
+		if err == nil {
+			if conflict := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(name)], name, false); conflict != nil {
+				detail.ProjectConflict = conflict.Error()
+			}
+		}
 	}
 	s.stackEditorMu.RUnlock()
 	if err != nil {
@@ -244,19 +253,12 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("stack file exceeds the 4 MiB limit"))
 		return
 	}
-	root, err := openStackRoot(serverName, payload.Name, true)
+	detail, err := s.saveManagedStack(serverType, serverName, payload, listStacksOnDisk, openStackRoot)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	defer root.Close()
-	s.stackEditorMu.Lock()
-	detail, err := saveStackEditorFiles(root, payload)
-	if err == nil {
-		setStackApplyStatus(root, serverType, &detail)
-	}
-	s.stackEditorMu.Unlock()
-	if err != nil {
+		if errors.Is(err, errStackProjectConflict) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -312,16 +314,25 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Get()
-	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail)
+	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail, listStacksOnDisk)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) {
+		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) || errors.Is(err, errStackProjectConflict) {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err)
 		return
 	}
 	defer release()
+
+	if s.agentMode {
+		releaseCompose, err := s.agentCompose.reserveCompose()
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		defer releaseCompose()
+	}
 
 	// Synchronous endpoint kept for controllers older than 1.3.4 that call
 	// agents directly; the UI uses the extendable /api/stacks/jobs flow.
@@ -395,6 +406,7 @@ func agentDockerHost(cfg config.Config) string {
 }
 
 func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.ContainerInfo) []stackSummary {
+	projects := stackProjectNames(stacks)
 	grouped := map[string][]dockerwatcher.ContainerInfo{}
 	for _, item := range containers {
 		stack := strings.TrimSpace(item.Stack)
@@ -405,7 +417,14 @@ func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.Conta
 	}
 	result := make([]stackSummary, 0, len(stacks))
 	for _, item := range stacks {
-		list := grouped[item.Name]
+		project := composeProjectName(item.Name)
+		if err := checkStackProjectName(projects[project], item.Name, false); err != nil {
+			item.Status = "project_conflict"
+			item.ProjectConflict = err.Error()
+			result = append(result, item)
+			continue
+		}
+		list := grouped[project]
 		running, stopped := countContainerStates(list)
 		status := deriveStackStatus(list, running, stopped)
 		summary := stackSummary{
@@ -451,6 +470,10 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		return nil, err
 	}
 	defer root.Close()
+	return listStacksInRoot(root)
+}
+
+func listStacksInRoot(root *os.Root) ([]stackSummary, error) {
 	directory, err := root.Open(".")
 	if err != nil {
 		return nil, err
@@ -465,8 +488,14 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		if !entry.IsDir() || validateStackSegment(entry.Name(), "stack") != nil {
 			continue
 		}
-		stat, err := root.Stat(filepath.Join(entry.Name(), "docker-compose.yml"))
-		if err != nil || !stat.Mode().IsRegular() {
+		stat, err := root.Lstat(filepath.Join(entry.Name(), "docker-compose.yml"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !stat.Mode().IsRegular() {
 			continue
 		}
 		updatedAt := stat.ModTime()

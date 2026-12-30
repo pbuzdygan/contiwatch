@@ -188,7 +188,7 @@ func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteSt
 		return
 	}
 
-	key := record.Server + "/" + record.Name
+	key := stackProjectKey(record.Server, record.Name)
 	if _, busy := s.stackActionsInUse.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
@@ -206,7 +206,7 @@ func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteSt
 		s.stackActionsInUse.Delete(key)
 	}
 	scope := "remote:" + record.Server
-	spec := stackJobSpec{key: scope + "/" + record.Name, scope: scope, name: record.Name,
+	spec := stackJobSpec{key: key, scope: scope, name: record.Name,
 		action: record.Action, timeout: remoteStackActionTimeout(record.Action)}
 	payload := parsedStackActionRequest{
 		stackActionRequest: stackActionRequest{Name: record.Name, Action: record.Action, Scope: scope},
