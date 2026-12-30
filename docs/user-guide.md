@@ -70,7 +70,7 @@ After a controller restart it queries the original job using the configured agen
 
 About 90 seconds before the limit, a warning offers an Extend button that adds 10 minutes. Without extension, the action stops when its timeout expires. Remote extension requires agent version `1.3.4` or newer; older agents fall back to synchronous execution without extension. See the [stack API](api.md#stacks).
 
-In **Events**, select **Stack history** in the filter menu to see stack operations on all configured targets. Each entry shows its time, server, stack, action, result, and last reported Compose stage. History survives controller restarts and retains the latest 1,000 operations within 30 days. Clear log applies to ordinary Events.
+In **Events**, select **Stack history** in the filter menu to see stack operations on all configured targets. Each entry shows its time, server, stack, action, result, and last reported Compose stage. History survives controller restarts and retains the latest 1,000 operations within 30 days. Clear log applies to ordinary Events. Select **Details** in a stack notification to open its matching history entry.
 
 ## Duplicate agent addresses
 
@@ -83,6 +83,9 @@ The Servers view provides an on-demand health check for local Docker daemons and
 It does not report live host CPU/RAM percentages or host filesystem free space, which require host-level metrics beyond Docker socket access. Health data is collected only on request because disk usage calculation can be expensive.
 
 ## Updates and agent self-update
+
+In **Updates**, open a server's **Details** and expand **Failed** between **Skipped** and **Scanned containers**. The section lists containers with an error in the current result. The card shows the reason and labels an unconfirmed update separately.
+
 
 Update results include old, new, and applied image IDs for troubleshooting. Scan entries use `self=true` only for the container running the responding Contiwatch process. Controllers update that agent last and verify its post-restart status. Detection also uses Docker runtime metadata so a stale generated hostname does not route self-update through regular in-process recreation.
 

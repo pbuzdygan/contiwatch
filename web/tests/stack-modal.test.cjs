@@ -12,6 +12,7 @@ const functions = [
   "isRemoteStackTargetOffline", "refreshStackTargetAvailability", "runScopedRefresh",
   "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "readStoredStackJobs", "writeStoredStackJobs", "rememberStackJob", "waitForStackJob", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
+  "stackHistoryToastActions", "formatStackHistoryEntry",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
   assert.notEqual(start, -1, `Missing application function: ${name}`);
@@ -479,6 +480,18 @@ test("A completed apply job marks only the newer saved file as pending", async (
   assert.equal(c.stackComposeApplyStatus.dataset.state, "draft");
   assert.equal(c.stackComposeApplyStatus.dataset.tooltip, "Unsaved changes");
   assert.equal(c.stackEnvApplyStatus.dataset.state, "pending");
+});
+
+test("A stack notification links to the operation shown in history", () => {
+  const { context: c } = fixture();
+  const id = "6".repeat(32);
+  const [action] = c.stackHistoryToastActions(id);
+  assert.equal(action.label, "Details");
+  assert.equal(action.href, `#stack-operation=${id}`);
+  assert.equal(c.stackHistoryToastActions("").length, 0);
+  const entry = c.formatStackHistoryEntry({ id, scope: "remote:nas", name: "media", action: "redeploy", status: "failed", stage: "pull" });
+  assert.equal(entry.id, id);
+  assert.equal(entry.message, "remote:nas · media · Redeploy · Failed · Pulling images");
 });
 
 test("A colliding stack can be edited but cannot run Compose", async () => {

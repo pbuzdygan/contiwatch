@@ -29,6 +29,8 @@
 
 ### New features
 
+- Updates: show a Failed section with affected containers and reasons in server details.
+- Events: open the matching Stack history entry from Details in stack notifications.
 - Events: add a Stack history filter with stack operation results and stages. Retain up to 1,000 operations for 30 days across controller restarts.
 
 - Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.

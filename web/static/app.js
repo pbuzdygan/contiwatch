@@ -337,6 +337,10 @@ let checkingDebounceTimersByServerKey = {};
 let pendingSelfUpdates = {};
 let pendingSelfUpdateTimers = {};
 let logsLevelMode = "all";
+let stackHistorySelection = "";
+let stackHistoryReturnView = null;
+let stackHistoryFocusPending = false;
+let stackHistoryNavigationReady = false;
 let logsRefreshRequest = 0;
 let containersSelectedScope = "";
 let containersSortMode = "name:asc";
@@ -715,6 +719,7 @@ async function submitPinGuard() {
       setPinGuardState(true, true);
       initServerStream();
       resumeStackJobs();
+      if (stackHistoryNavigationReady) showStackHistoryFromLocation();
       return;
     }
     if (res.status === 429 || (payload && payload.error === "LOCKOUT")) {
@@ -1816,6 +1821,10 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     statusLabel = "Skipped";
     statusClass = "details-card-status warning";
     statusIcon = '<svg xmlns="http://www.w3.org/2000/svg" class="details-card-status-icon icon icon-tabler icons-tabler-outline icon-tabler-chevrons-right" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 7l5 5l-5 5" /><path d="M13 7l5 5l-5 5" /></svg>';
+  } else if (variant === "failed") {
+    statusLabel = "Scan failed";
+    statusClass = "details-card-status warning";
+    statusIcon = "";
   }
   if (updateFailed) {
     statusLabel = scanError.startsWith("update failed: update result unconfirmed:")
@@ -1827,6 +1836,12 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   statusLine.className = statusClass;
   statusLine.innerHTML = `${statusIcon}<span>${statusLabel}</span>`;
   card.appendChild(statusLine);
+  if (variant === "failed") {
+    const reason = document.createElement("p");
+    reason.className = "details-card-state";
+    reason.textContent = scanError.replace(/^update failed:\s*/, "");
+    card.appendChild(reason);
+  }
 
   const isSelfContainer = Boolean(container.self);
   const isLocalSelfContainer = result.local && isSelfContainer;
@@ -1888,7 +1903,7 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   const currentImageID = container.image_id || "unknown";
   const newImageID = container.new_image_id || "unknown";
   let infoText = `Current image: ${currentImageID}\nNew image: ${newImageID}`;
-  if (updateFailed) {
+  if (updateFailed && variant !== "failed") {
     infoText += `\n${scanError}`;
   } else if (scanError.startsWith("skipped: digest unknown")) {
     let reason = "registry/local digest unavailable";
@@ -1984,6 +1999,11 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   return card;
 }
 
+function hasContainerFailure(container) {
+  const error = String(container.error || "");
+  return Boolean(error && !error.startsWith("skipped:"));
+}
+
 function buildDetailsContent(result, canUpdateStopped) {
   const wrapper = document.createElement("div");
   const checkedAt = result.checked_at ? new Date(result.checked_at) : null;
@@ -2029,11 +2049,14 @@ function buildDetailsContent(result, canUpdateStopped) {
   const updatedContainers = result.containers
     .filter((container) => container.updated)
     .sort((a, b) => a.name.localeCompare(b.name));
+  const failedContainers = result.containers
+    .filter(hasContainerFailure)
+    .sort((a, b) => a.name.localeCompare(b.name));
   const updateRequired = result.containers
-    .filter((container) => container.update_available && !container.updated && !String(container.error || "").startsWith("skipped:"))
+    .filter((container) => container.update_available && !container.updated && !container.error)
     .sort((a, b) => a.name.localeCompare(b.name));
   const upToDate = result.containers
-    .filter((container) => !container.update_available && !container.updated && !String(container.error || "").startsWith("skipped:"))
+    .filter((container) => !container.update_available && !container.updated && !container.error)
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const updatesGroup = document.createElement("details");
@@ -2116,6 +2139,31 @@ function buildDetailsContent(result, canUpdateStopped) {
   }
   skippedGroup.appendChild(skippedGrid);
   wrapper.appendChild(skippedGroup);
+
+  const failedGroup = document.createElement("details");
+  failedGroup.className = "details-group";
+  failedGroup.dataset.group = "failed";
+  const failedSummary = document.createElement("summary");
+  failedSummary.className = "details-group-header";
+  failedSummary.innerHTML = `
+    <span class="details-group-label">
+      <svg xmlns="http://www.w3.org/2000/svg" class="details-group-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17v.01"/><path d="M5.07 19h13.86a2 2 0 0 0 1.74 -3l-6.93 -12a2 2 0 0 0 -3.48 0l-6.93 12a2 2 0 0 0 1.74 3"/></svg>
+      <span>Failed</span>
+      <span class="details-count">${failedContainers.length}</span>
+    </span>
+  `;
+  const failedGrid = document.createElement("div");
+  failedGrid.className = "details-card-grid";
+  if (failedContainers.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "details-empty";
+    empty.textContent = "No failed containers.";
+    failedGrid.appendChild(empty);
+  } else {
+    failedContainers.forEach((container) => failedGrid.appendChild(buildContainerCard(container, result, canUpdateStopped, "failed")));
+  }
+  failedGroup.append(failedSummary, failedGrid);
+  wrapper.appendChild(failedGroup);
 
   const scannedGroup = document.createElement("details");
   scannedGroup.className = "details-group";
@@ -2398,10 +2446,7 @@ function renderStatus(results) {
       ? result.containers.filter((container) => String(container.error || "").startsWith("skipped:")).length
       : 0;
     const failed = hasCheckedAt && Array.isArray(result.containers)
-      ? result.containers.filter((container) => {
-        const error = String(container.error || "");
-        return error && !error.startsWith("skipped:");
-      }).length
+      ? result.containers.filter(hasContainerFailure).length
       : 0;
     const upToDate = hasCheckedAt && Array.isArray(result.containers)
       ? result.containers.filter((container) => !container.update_available && !container.updated && !container.error).length
@@ -3500,6 +3545,7 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     button.textContent = option.label;
     button.addEventListener("click", () => {
       logsLevelMode = option.value;
+      clearStackHistorySelection();
       renderLogsLevelButton(logsLevelMode);
       updateLogsLevelMenu(logsLevelMode);
       closeLogsLevelMenu();
@@ -8253,6 +8299,7 @@ async function runStackAction(name, action, onProgress, scope = containersSelect
       updateStackRow(cached, cached.data);
     }
   }
+  let jobID = "";
   try {
     clearStacksActionConfirmations();
     const job = await fetchJSON("/api/stacks/jobs", {
@@ -8261,6 +8308,7 @@ async function runStackAction(name, action, onProgress, scope = containersSelect
       body: JSON.stringify({ scope, name, action }),
     });
     const reference = { id: job.id, scope, name, action };
+    jobID = reference.id;
     rememberStackJob(reference);
     await waitForStackJob(reference, job, onProgress);
     markStackStatusOverrideCompleted(name);
@@ -8278,7 +8326,7 @@ async function runStackAction(name, action, onProgress, scope = containersSelect
     };
     const toastType = ["down", "stop", "kill", "rm"].includes(normalized) ? "warning" : "success";
     const label = labelByAction[normalized] || normalized;
-    notify({ type: toastType, message: `Stack ${name}: ${label}` });
+    notify({ type: toastType, message: `Stack ${name}: ${label}`, actions: stackHistoryToastActions(jobID) });
     return true;
   } catch (err) {
     stackStatusOverrides.delete(name);
@@ -8289,6 +8337,7 @@ async function runStackAction(name, action, onProgress, scope = containersSelect
       notify({
         type: err.code === "stack_job_unconfirmed" ? "warning" : "error",
         message: err.message || "Stack action failed.",
+        actions: stackHistoryToastActions(jobID),
       });
     }
     return false;
@@ -8333,13 +8382,16 @@ function resumeStackJobs() {
     if (activeStackJobPolls.has(reference.id)) continue;
     const target = `Stack ${reference.name} (${reference.scope})`;
     waitForStackJob(reference)
-      .then(() => notify({ type: "success", message: `${target}: ${reference.action} completed.` }))
+      .then(() => notify({
+        type: "success", message: `${target}: ${reference.action} completed.`, actions: stackHistoryToastActions(reference.id),
+      }))
       .catch((err) => {
         if (err.code === "pin_required") return;
         const unconfirmed = err.code === "stack_job_unconfirmed";
         notify({
           type: unconfirmed ? "warning" : "error",
           message: unconfirmed ? err.message : `${target}: ${reference.action} failed. ${err.message}`,
+          actions: stackHistoryToastActions(reference.id),
         });
       });
   }
@@ -8884,15 +8936,54 @@ function formatStackHistoryEntry(entry) {
   const action = Object.hasOwn(actions, entry.action) ? actions[entry.action] : "Stack action";
   const stage = stackJobStageLabel(entry);
   return {
+    id: entry.id,
     timestamp: entry.started_at,
     level,
     message: [entry.scope, entry.name, action, outcome, stage].filter(Boolean).join(" · "),
   };
 }
 
+function stackHistoryToastActions(id) {
+  return /^[a-f0-9]{32}$/.test(id || "") ? [{ label: "Details", href: `#stack-operation=${id}` }] : [];
+}
+
+function clearStackHistorySelection() {
+  if (!stackHistorySelection) return;
+  stackHistorySelection = "";
+  stackHistoryFocusPending = false;
+  stackHistoryReturnView = null;
+  if (window.location.hash.startsWith("#stack-operation=")) {
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }
+}
+
+function showStackHistoryFromLocation() {
+  if (!stackHistoryNavigationReady || (pinGuardEnabled && !pinGuardUnlocked)) return;
+  const id = /^#stack-operation=([a-f0-9]{32})$/.exec(window.location.hash)?.[1];
+  if (!id) {
+    const previous = stackHistoryReturnView;
+    if (!previous) return;
+    clearStackHistorySelection();
+    logsLevelMode = previous.mode;
+    renderLogsLevelButton(logsLevelMode);
+    updateLogsLevelMenu();
+    setView(previous.view);
+    return;
+  }
+  if (!stackHistorySelection) {
+    stackHistoryReturnView = { view: currentView, mode: logsLevelMode };
+  }
+  stackHistorySelection = id;
+  stackHistoryFocusPending = true;
+  logsLevelMode = "stack-history";
+  renderLogsLevelButton(logsLevelMode);
+  updateLogsLevelMenu();
+  setView("logs");
+}
+
 async function refreshLogs() {
   if (!logsListEl) return;
-  if (viewLogsEl.classList.contains("hidden")) return;
+  if (viewLogsEl.classList.contains("hidden") || (pinGuardEnabled && !pinGuardUnlocked)) return;
   const request = ++logsRefreshRequest;
   const level = logsLevelMode || "all";
   const history = level === "stack-history";
@@ -8908,16 +8999,29 @@ async function refreshLogs() {
       }
       return new Date(b.timestamp) - new Date(a.timestamp);
     });
+    const selectedID = history ? stackHistorySelection : "";
+    const retainFocus = selectedID && document.activeElement?.dataset.stackOperationId === selectedID;
+    const found = selectedID && filtered.some((entry) => entry.id === selectedID);
     logsListEl.innerHTML = "";
-    if (!filtered || filtered.length === 0) {
+    let focusTarget = null;
+    if ((selectedID && !found) || filtered.length === 0) {
       const empty = document.createElement("p");
-      empty.textContent = history ? "No stack history in the last 30 days." : "No logs yet.";
+      empty.textContent = selectedID ? "This stack operation is unavailable in history."
+        : history ? "No stack history in the last 30 days." : "No logs yet.";
       logsListEl.appendChild(empty);
-      return;
+      if (selectedID) {
+        empty.dataset.stackOperationId = selectedID;
+        focusTarget = empty;
+      }
     }
     filtered.forEach((entry) => {
       const row = document.createElement("div");
       row.className = "log-row";
+      if (selectedID && entry.id === selectedID) {
+        row.classList.add("log-row-selected");
+        row.dataset.stackOperationId = entry.id;
+        focusTarget = row;
+      }
       const ts = new Date(entry.timestamp).toLocaleString();
       const level = String(entry.level || "info").toLowerCase();
       const levelClass = `log-level log-level-${level}`;
@@ -8933,6 +9037,12 @@ async function refreshLogs() {
       row.append(tsEl, levelEl, msgEl);
       logsListEl.appendChild(row);
     });
+    if (focusTarget && (stackHistoryFocusPending || retainFocus)) {
+      focusTarget.tabIndex = -1;
+      focusTarget.focus({ preventScroll: true });
+      if (stackHistoryFocusPending) focusTarget.scrollIntoView({ block: "nearest" });
+      stackHistoryFocusPending = false;
+    }
   } catch (err) {
     if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     logsListEl.innerHTML = "";
@@ -9238,6 +9348,26 @@ function renderToast(entry) {
     const actions = document.createElement("div");
     actions.className = "toast__actions";
     entry.actions.forEach((action) => {
+      if (action.href) {
+        const link = document.createElement("a");
+        link.className = "toast__details-link";
+        link.href = action.href;
+        link.textContent = action.label;
+        link.addEventListener("click", (event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          if (stackModal && !stackModal.classList.contains("hidden")) {
+            closeStackModal();
+            if (!stackModal.classList.contains("hidden")) {
+              event.preventDefault();
+              return;
+            }
+          }
+          removeToast(entry.id);
+          if (window.location.hash === action.href) showStackHistoryFromLocation();
+        });
+        message.append(" ", link);
+        return;
+      }
       const actionBtn = document.createElement("button");
       actionBtn.type = "button";
       actionBtn.className = "secondary toast__action";
@@ -9248,7 +9378,7 @@ function renderToast(entry) {
       });
       actions.appendChild(actionBtn);
     });
-    content.appendChild(actions);
+    if (actions.childElementCount > 0) content.appendChild(actions);
   }
   const closeBtn = document.createElement("button");
   closeBtn.className = "toast__close";
@@ -9280,7 +9410,13 @@ function renderToast(entry) {
   scheduleToastRemoval(state);
 
   toast.addEventListener("mouseenter", () => pauseToast(state.id));
-  toast.addEventListener("mouseleave", () => resumeToast(state.id));
+  toast.addEventListener("mouseleave", () => {
+    if (!toast.contains(document.activeElement)) resumeToast(state.id);
+  });
+  toast.addEventListener("focusin", () => pauseToast(state.id));
+  toast.addEventListener("focusout", (event) => {
+    if (!toast.contains(event.relatedTarget) && !toast.matches(":hover")) resumeToast(state.id);
+  });
 }
 
 function scheduleToastRemoval(state) {
@@ -9700,6 +9836,7 @@ function setView(nextView) {
   if (["containers", "stacks", "images"].includes(nextView) && !isExperimentalEnabled(nextView)) {
     nextView = "status";
   }
+  if (nextView !== "logs") clearStackHistorySelection();
   currentView = nextView;
   document.body.dataset.view = nextView;
   updateGlobalSearchContext();
@@ -11236,6 +11373,9 @@ async function init() {
   updateContainersResourcesViewButtons();
   setView("status");
   setScanningUI(false);
+  stackHistoryNavigationReady = true;
+  window.addEventListener("hashchange", showStackHistoryFromLocation);
+  showStackHistoryFromLocation();
   await refreshConfig();
   await refreshServers();
   initServerStream();
