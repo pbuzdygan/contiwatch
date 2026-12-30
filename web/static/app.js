@@ -1,4 +1,7 @@
 const statusEl = document.getElementById("status");
+const updatesServersMode = document.getElementById("updates-servers-mode");
+const updatesQueueMode = document.getElementById("updates-queue-mode");
+const updateQueueEl = document.getElementById("update-queue");
 const scanBtn = document.getElementById("scan-btn");
 const statusSelectiveToggleBtn = document.getElementById("status-selective-toggle");
 const refreshStatusBtn = document.getElementById("refresh-status");
@@ -307,6 +310,8 @@ let scanActive = false;
 let scanRequestActive = false;
 let scanCompletionPending = false;
 let lastStatusResults = [];
+let updatesMode = "servers";
+let updateQueueLoadState = "loading";
 let scanStateOverrides = {};
 let currentScanStartedAtMs = null;
 let selectedScanScope = "all";
@@ -1783,6 +1788,7 @@ function buildDetailsTitle(name) {
 function buildContainerCard(container, result, canUpdateStopped, variant) {
   const card = document.createElement("div");
   card.className = "details-card";
+  card.dataset.containerId = container.id;
 
   const name = document.createElement("strong");
   name.className = "details-card-title";
@@ -1849,6 +1855,7 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   const pendingKey = pendingSelfUpdateKey(serverKey, container.name);
   const isPendingSelfUpdate = Boolean(pendingSelfUpdates[pendingKey] && pendingSelfUpdates[pendingKey] > Date.now());
   const updateStoppedEnabled = Boolean(currentConfig && currentConfig.update_stopped_containers);
+  const targetHold = updateTargetAvailability(result, statusServerConfig(result)).held;
   const canUpdate =
     container.update_available &&
     !container.updated &&
@@ -1857,7 +1864,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     !updateInProgress &&
     (container.running || canUpdateStopped) &&
     !isLocalSelfContainer &&
-    !isPendingSelfUpdate;
+    !isPendingSelfUpdate &&
+    !targetHold;
   const blockedByStoppedSetting =
     container.update_available &&
     !container.updated &&
@@ -1867,7 +1875,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     !container.running &&
     !updateStoppedEnabled &&
     !isLocalSelfContainer &&
-    !isPendingSelfUpdate;
+    !isPendingSelfUpdate &&
+    !targetHold;
 
   const actions = document.createElement("div");
   actions.className = "details-card-actions";
@@ -1919,6 +1928,11 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   infoPanel.textContent = infoText;
 
   updateBtn.addEventListener("click", async () => {
+    const held = updateTargetAvailability(result, statusServerConfig(result)).held;
+    if (held) {
+      notify({ type: "warning", message: held });
+      return;
+    }
     if (blockedByStoppedSetting) {
       showToast(
         "Cannot update: container is stopped. Change settings to update stopped containers."
@@ -2211,7 +2225,7 @@ function buildDetailsContent(result, canUpdateStopped) {
   return wrapper;
 }
 
-function openDetailsModal(result, canUpdateStopped) {
+function openDetailsModal(result, canUpdateStopped, containerID = "") {
   if (!detailsModal || !detailsBody) return;
   currentDetailsServerKey = serverScopeKey(result);
   detailsBody.innerHTML = "";
@@ -2222,8 +2236,15 @@ function openDetailsModal(result, canUpdateStopped) {
   }
   detailsModal.classList.remove("hidden");
   detailsModal.setAttribute("aria-hidden", "false");
-  if (detailsCloseBtn) {
-    detailsCloseBtn.focus();
+  const card = containerID && Array.from(detailsBody.querySelectorAll(".details-card"))
+    .find((entry) => entry.dataset.containerId === containerID);
+  if (card) {
+    card.closest("details").open = true;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "nearest" });
+  } else {
+    detailsCloseBtn?.focus();
   }
 }
 
@@ -2247,6 +2268,19 @@ function updateDetailsModal(result, canUpdateStopped) {
 }
 
 function renderStatus(results) {
+  const selective = isSelectiveScanEnabled();
+  if (selective) updatesMode = "servers";
+  const showQueue = updatesMode === "queue";
+  updatesServersMode.setAttribute("aria-pressed", String(!showQueue));
+  updatesQueueMode.setAttribute("aria-pressed", String(showQueue));
+  updatesQueueMode.disabled = selective;
+  statusEl.classList.toggle("hidden", showQueue);
+  updateQueueEl.classList.toggle("hidden", !showQueue);
+  if (showQueue) {
+    statusHintEl.classList.add("hidden");
+    renderUpdateQueue(results);
+    return;
+  }
   statusEl.innerHTML = "";
   if (!results || results.length === 0) {
     statusEl.textContent = "No scan data yet.";
@@ -2612,6 +2646,175 @@ function renderStatus(results) {
 
   applySidebarFilter();
 }
+
+function statusServerConfig(result) {
+  const servers = result.local ? cachedLocals : cachedRemotes;
+  return servers.find((server) => server.name === result.server_name);
+}
+
+function updateTargetAvailability(result, server) {
+  const status = normalizeQuery(cachedServerInfo[serverScopeKey(result)]?.status);
+  const scanState = normalizeQuery(result.scan_state);
+  let stale = "";
+  if (status === "offline") stale = "Server is offline.";
+  else if (status === "restarting") stale = "Agent is restarting.";
+  else if (result.error || scanState === "error" || scanState === "cancelled") stale = "Last scan did not complete.";
+
+  let held = stale;
+  if (server?.maintenance) held = "Server is in maintenance.";
+  else if (server?.duplicate_of) held = "Server shares an agent address with another entry.";
+  return { stale, held };
+}
+
+function updateQueueItemState(container, target, local, canUpdateStopped) {
+  const error = String(container.error || "");
+  const outcome = container.last_update_status || (
+    error.startsWith("update failed: update result unconfirmed:") ? "unconfirmed"
+      : error.startsWith("update failed:") ? "failed" : ""
+  );
+  if (outcome === "running") return { state: "In progress", reason: "" };
+  if (container.policy === "skip" || error.startsWith("skipped: policy")) {
+    return { state: "Skipped", reason: "Updates are disabled by container policy." };
+  }
+  if (error.startsWith("skipped: digest unknown")) {
+    return { state: "Skipped", reason: "The image digest could not be verified." };
+  }
+  if (error.startsWith("skipped:")) return { state: "Skipped", reason: "The last scan skipped this container." };
+  if (container.update_available && !container.updated) {
+    let held = target.held;
+    if (!held && local && container.self) held = "Update the controller outside ContiWatch.";
+    if (!held && container.paused) held = "Container is paused.";
+    if (!held && !container.running && !canUpdateStopped) held = "Updates for stopped containers are disabled.";
+    if (held) return { state: "Held", reason: held };
+    if (outcome === "failed" || outcome === "unconfirmed") {
+      return { state: operationHistoryOutcome(outcome)[1], reason: "An update is still available." };
+    }
+    return {
+      state: "Pending",
+      reason: container.policy === "update" ? "Eligible for an automatic update on a scan." : "Waiting for a manual update.",
+    };
+  }
+  if (outcome) return { state: operationHistoryOutcome(outcome)[1], reason: "" };
+  if (container.updated) return { state: "Succeeded", reason: "" };
+  if (error) return { state: "Failed", reason: "The last scan could not check this container." };
+  return null;
+}
+
+function renderUpdateQueue(results) {
+  const activeContainer = document.activeElement?.dataset.queueTarget;
+  const canUpdateStopped = Boolean(currentConfig?.update_stopped_containers);
+  const queue = [];
+  for (const result of results || []) {
+    const target = updateTargetAvailability(result, statusServerConfig(result));
+    for (const container of result.containers || []) {
+      const item = updateQueueItemState(container, target, result.local, canUpdateStopped);
+      if (item) queue.push({ result, container, item, target });
+    }
+  }
+  const priority = ["Pending", "In progress", "Failed", "Result unconfirmed", "Held", "Skipped", "Succeeded"];
+  queue.sort((a, b) => priority.indexOf(a.item.state) - priority.indexOf(b.item.state) ||
+    String(a.container.name || "").localeCompare(String(b.container.name || "")) ||
+    serverScopeKey(a.result).localeCompare(serverScopeKey(b.result)));
+
+  updateQueueEl.replaceChildren();
+  if (updateQueueLoadState === "error" && queue.length) {
+    const warning = document.createElement("p");
+    warning.className = "hint";
+    warning.textContent = "Could not refresh the update queue. Showing the last loaded observations.";
+    updateQueueEl.append(warning);
+  }
+  const empty = document.createElement("p");
+  empty.className = "hint";
+  empty.id = "update-queue-empty";
+  empty.textContent = updateQueueLoadState === "loading" ? "Loading updates…"
+    : updateQueueLoadState === "error" && !queue.length ? "Update queue unavailable."
+    : queue.length ? "No matching updates." : "No updates in the queue. Run a scan to check for updates.";
+  empty.hidden = queue.length > 0;
+  empty.setAttribute("role", "status");
+  updateQueueEl.append(empty);
+  if (!queue.length) return;
+
+  const list = document.createElement("ul");
+  list.className = "update-queue-list";
+  list.setAttribute("aria-label", "Container updates");
+  for (const { result, container, item, target } of queue) {
+    const row = document.createElement("li");
+    row.className = "update-queue-item";
+    row.dataset.search = [container.name, result.server_name, container.image, item.state, item.reason].filter(Boolean).join(" ");
+    const identity = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = container.name || container.id;
+    const server = document.createElement("span");
+    server.className = "update-queue-meta";
+    server.textContent = result.server_name || "Server";
+    identity.append(name, server);
+
+    const image = document.createElement("div");
+    const imageRef = document.createElement("span");
+    imageRef.textContent = container.image || "Image unavailable";
+    image.append(imageRef);
+    if (container.image_id) {
+      const current = document.createElement("span");
+      current.className = "update-queue-meta";
+      current.textContent = `Observed: ${container.image_id}`;
+      image.append(current);
+    }
+    if (container.new_image_id && container.new_image_id !== container.image_id) {
+      const candidate = document.createElement("span");
+      candidate.className = "update-queue-meta";
+      candidate.textContent = `Candidate: ${container.new_image_id}`;
+      image.append(candidate);
+    }
+
+    const status = document.createElement("div");
+    const state = document.createElement("strong");
+    state.textContent = item.state;
+    status.append(state);
+    if (target.stale) {
+      const stale = document.createElement("span");
+      stale.className = "update-queue-stale";
+      stale.textContent = "Stale";
+      status.append(stale);
+    }
+    const lastAttempt = container.last_update_status ? operationHistoryOutcome(container.last_update_status)[1] : "";
+    const observed = new Date(result.checked_at || 0);
+    const observation = observed.getTime() > 0 ? `Last scan: ${observed.toLocaleString()}` : "Scan time unavailable";
+    const notes = [item.reason,
+      target.stale !== item.reason ? target.stale : "",
+      lastAttempt && lastAttempt !== item.state ? `Last attempt: ${lastAttempt}` : "", observation];
+    for (const note of notes.filter(Boolean)) {
+      const meta = document.createElement("span");
+      meta.className = "update-queue-meta";
+      meta.textContent = note;
+      status.append(meta);
+    }
+
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "secondary btn-small";
+    details.textContent = "Details";
+    details.dataset.queueTarget = JSON.stringify([serverScopeKey(result), container.id]);
+    details.setAttribute("aria-label", `Details for ${name.textContent} on ${server.textContent}`);
+    details.addEventListener("click", () => openDetailsModal(result, canUpdateStopped, container.id));
+    row.append(identity, image, status, details);
+    list.append(row);
+  }
+  updateQueueEl.append(list);
+  applySidebarFilter();
+  if (activeContainer) {
+    const details = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.queueTarget === activeContainer);
+    if (details && !details.closest("li").classList.contains("filtered-out")) details.focus({ preventScroll: true });
+  }
+}
+
+updatesServersMode.addEventListener("click", () => {
+  updatesMode = "servers";
+  renderStatus(lastStatusResults.length ? lastStatusResults : buildStatusPlaceholders());
+});
+updatesQueueMode.addEventListener("click", () => {
+  updatesMode = "queue";
+  renderStatus(lastStatusResults);
+});
 
 function closeServerHealthModal() {
   if (serverHealthAbort) {
@@ -3306,6 +3509,18 @@ function applySidebarFilter(queryOverride) {
     return;
   }
   if (currentView !== "status") return;
+  if (updatesMode === "queue") {
+    const items = Array.from(updateQueueEl.querySelectorAll(".update-queue-item"));
+    if (!items.length) return;
+    let visible = false;
+    items.forEach((item) => {
+      const match = !query || normalizeQuery(item.dataset.search).includes(query);
+      item.classList.toggle("filtered-out", !match);
+      visible ||= match;
+    });
+    updateQueueEl.querySelector("#update-queue-empty").hidden = visible;
+    return;
+  }
   const cards = Array.from(statusEl ? statusEl.querySelectorAll(".server-card") : []);
   cards.forEach((el) => {
     const source = el.dataset && el.dataset.search ? el.dataset.search : el.textContent;
@@ -8645,6 +8860,7 @@ function applyStatusResults(results) {
     });
   }
   lastStatusResults = Array.isArray(results) ? results : [];
+  updateQueueLoadState = "ready";
   Object.entries(pendingSelfUpdates).forEach(([key, expiresAt]) => {
     if (!expiresAt || expiresAt <= Date.now()) {
       delete pendingSelfUpdates[key];
@@ -8686,8 +8902,14 @@ function applyStatusResults(results) {
 }
 
 async function refreshStatus() {
-  const results = await fetchJSON("/api/aggregate");
-  return applyStatusResults(results);
+  try {
+    const results = await fetchJSON("/api/aggregate");
+    return applyStatusResults(results);
+  } catch (error) {
+    updateQueueLoadState = "error";
+    if (updatesMode === "queue") renderUpdateQueue(lastStatusResults);
+    throw error;
+  }
 }
 
 function upsertStatusResult(next) {

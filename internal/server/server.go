@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1392,6 +1393,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 	s.lastScanMutex.Lock()
 	for i := range s.lastScan.Containers {
 		if s.lastScan.Containers[i].ID == containerID {
+			s.lastScan.Containers = slices.Clone(s.lastScan.Containers)
 			updateScanContainerStatus(&s.lastScan.Containers[i], result)
 			break
 		}
@@ -1402,6 +1404,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 		}
 		for j := range s.lastScans[i].Containers {
 			if s.lastScans[i].Containers[j].ID == containerID {
+				s.lastScans[i].Containers = slices.Clone(s.lastScans[i].Containers)
 				updateScanContainerStatus(&s.lastScans[i].Containers[j], result)
 				break
 			}
@@ -1582,26 +1585,46 @@ func (s *Server) runScan(ctx context.Context) (dockerwatcher.ScanResult, error) 
 		}
 	}
 
-	// Preserve last local scan for /api/status and aggregate.
-	if len(results) > 0 {
-		result := results[0]
-		s.lastScanMutex.Lock()
-		s.lastScan = result
-		s.lastScans = results
-		s.lastScanMutex.Unlock()
-		s.saveScanState()
-	} else {
-		s.lastScanMutex.Lock()
-		s.lastScan = dockerwatcher.ScanResult{}
-		s.lastScans = nil
-		s.lastScanMutex.Unlock()
-		s.saveScanState()
-	}
-
+	s.storeLocalScanBatch(results)
+	s.saveScanState()
 	if len(results) == 0 {
 		return dockerwatcher.ScanResult{}, nil
 	}
 	return results[0], nil
+}
+
+func (s *Server) storeLocalScanBatch(results []dockerwatcher.ScanResult) {
+	s.lastScanMutex.Lock()
+	defer s.lastScanMutex.Unlock()
+
+	previousLocals := make(map[string]dockerwatcher.ScanResult)
+	merged := make([]dockerwatcher.ScanResult, 0, len(results)+len(s.lastScans))
+	for _, scan := range s.lastScans {
+		if scan.Local {
+			previousLocals[scan.ServerName] = scan
+		} else {
+			merged = append(merged, scan)
+		}
+	}
+	for i, result := range results {
+		results[i] = preserveScanObservation(result, previousLocals[result.ServerName])
+	}
+	s.lastScans = append(merged, results...)
+	s.lastScan = dockerwatcher.ScanResult{}
+	if len(results) != 0 {
+		s.lastScan = results[0]
+	}
+}
+
+// A failed scan with no container observations still reports its error while
+// retaining the last observation time and containers for the same endpoint.
+func preserveScanObservation(next, previous dockerwatcher.ScanResult) dockerwatcher.ScanResult {
+	incomplete := next.Error != "" && (next.Containers == nil || strings.HasPrefix(next.Error, "scan cancelled"))
+	if incomplete && previous.Containers != nil && next.ServerURL == previous.ServerURL {
+		next.CheckedAt = previous.CheckedAt
+		next.Containers = previous.Containers
+	}
+	return next
 }
 
 func (s *Server) updateLastScans(result dockerwatcher.ScanResult) {
@@ -1610,6 +1633,7 @@ func (s *Server) updateLastScans(result dockerwatcher.ScanResult) {
 	updated := false
 	for i := range s.lastScans {
 		if s.lastScans[i].ServerName == result.ServerName && s.lastScans[i].Local == result.Local {
+			result = preserveScanObservation(result, s.lastScans[i])
 			s.lastScans[i] = result
 			updated = true
 			break

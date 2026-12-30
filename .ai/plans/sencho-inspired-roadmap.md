@@ -35,8 +35,8 @@ Go tests, vet, race tests, frontend build and Chromium checks, and the Go, npm a
 - [x] Add **Failed** to **Updates → server details**, with the affected containers and their error messages.
 
 - [x] Extend bounded Events history to container updates, showing target, trigger, time, stage and outcome. Link each container in Updates → Details to its latest retained update. Keep agent self-update results consistent with the controller's restart confirmation.
-- [ ] Build one update queue from existing scan results and policies. Show current and candidate image where known, the last outcome and observation time, and why an item is pending, held or skipped. Retain the last observation when a server goes offline and mark it stale. Reuse existing policy precedence and manual update actions.
-- [ ] Verify pending, held, failed, unconfirmed, stale and successful entries with fixtures. The queue and history should agree on the latest outcome, and loading either view should reuse stored observations.
+- [x] Build one update queue from existing scan results and policies. Show the observed image and candidate digest where known, the last outcome and observation time, and why an item is pending, held or skipped. Keep the last available observation when a server goes offline and mark it stale. Open the existing container details for manual updates.
+- [x] Verify pending, held, failed, unconfirmed, stale and successful entries with fixtures. The queue and history use the same recorded outcome. Switching views reuses the loaded scan results.
 
 ### Roadmap closeout
 

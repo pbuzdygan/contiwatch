@@ -36,20 +36,21 @@ var selfContainerCandidates []string
 
 // ContainerStatus describes the last known state for a container.
 type ContainerStatus struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	Image           string    `json:"image"`
-	ImageID         string    `json:"image_id"`
-	NewImageID      string    `json:"new_image_id,omitempty"`
-	Running         bool      `json:"running"`
-	Paused          bool      `json:"paused"`
-	Self            bool      `json:"self,omitempty"`
-	Policy          string    `json:"policy"`
-	UpdateAvailable bool      `json:"update_available"`
-	Updated         bool      `json:"updated"`
-	LastChecked     time.Time `json:"last_checked"`
-	Error           string    `json:"error,omitempty"`
-	UpdateHistoryID string    `json:"update_history_id,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Image            string    `json:"image"`
+	ImageID          string    `json:"image_id"`
+	NewImageID       string    `json:"new_image_id,omitempty"`
+	Running          bool      `json:"running"`
+	Paused           bool      `json:"paused"`
+	Self             bool      `json:"self,omitempty"`
+	Policy           string    `json:"policy"`
+	UpdateAvailable  bool      `json:"update_available"`
+	Updated          bool      `json:"updated"`
+	LastChecked      time.Time `json:"last_checked"`
+	Error            string    `json:"error,omitempty"`
+	UpdateHistoryID  string    `json:"update_history_id,omitempty"`
+	LastUpdateStatus string    `json:"last_update_status,omitempty"`
 }
 
 type ContainerInfo struct {

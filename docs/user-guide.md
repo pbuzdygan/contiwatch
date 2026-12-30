@@ -22,6 +22,8 @@ Settings → Menu visibility controls access to container management views and o
 
 Select **Update history** in the **Events** filter menu to review manual updates and updates triggered by scans, including scheduled scans. Each entry shows the time, server, container, trigger and outcome, with a stage or failure summary when available. In **Updates → Details**, select **History** next to **Info** to open the container's latest retained update. The controller keeps up to 1,000 attempts for 30 days across restarts. Clearing ordinary Events leaves this history intact.
 
+In **Updates**, switch from **Servers** to **Queue** to see pending, held, skipped and recent update attempts across servers. Each item shows the image, available digests, the last scan time and the reason or outcome. **Details** opens the matching container card with its existing update action and history link. The queue reads scan results already held by the controller. An offline agent's last available observation is marked **Stale**.
+
 ## Stack editor and env
 
 The stack editor stores `docker-compose.yml` and an optional `.env` independently. The `.env` file is passed to Docker Compose for `${VARIABLE}` interpolation and placed next to the Compose file for local and remote operations.

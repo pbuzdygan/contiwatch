@@ -126,7 +126,7 @@ func remoteUpdateConfirmed(container, target dockerwatcher.ContainerStatus) bool
 
 func (s *Server) addUpdateHistoryLinks(results []dockerwatcher.ScanResult) {
 	type updateTarget struct{ scope, id string }
-	latest := make(map[updateTarget]string)
+	latest := make(map[updateTarget]operationHistoryEntry)
 	var entries []operationHistoryEntry
 	if s.updateOperationHistory != nil {
 		entries = s.updateOperationHistory.list()
@@ -134,24 +134,28 @@ func (s *Server) addUpdateHistoryLinks(results []dockerwatcher.ScanResult) {
 	for _, entry := range entries {
 		for _, id := range []string{entry.ContainerID, entry.ReplacementID} {
 			key := updateTarget{entry.Scope, id}
-			if id != "" && latest[key] == "" {
-				latest[key] = entry.ID
+			if id != "" && latest[key].ID == "" {
+				latest[key] = entry
 			}
 		}
 	}
 	for i := range results {
 		scan := &results[i]
 		scope := boundedOperationName(scanKey(scan.Local, scan.ServerName))
-		for j := range scan.Containers {
-			id := latest[updateTarget{scope, scan.Containers[j].ID}]
-			if id != scan.Containers[j].UpdateHistoryID {
-				scan.Containers = slices.Clone(scan.Containers)
-				for k := j; k < len(scan.Containers); k++ {
-					container := &scan.Containers[k]
-					container.UpdateHistoryID = latest[updateTarget{scope, container.ID}]
-				}
-				break
+		for j, container := range scan.Containers {
+			entry := latest[updateTarget{scope, container.ID}]
+			if entry.ID == container.UpdateHistoryID && string(entry.Status) == container.LastUpdateStatus {
+				continue
 			}
+			// Aggregate and stream response metadata must not change the stored observation.
+			scan.Containers = slices.Clone(scan.Containers)
+			for k := j; k < len(scan.Containers); k++ {
+				container := &scan.Containers[k]
+				entry := latest[updateTarget{scope, container.ID}]
+				container.UpdateHistoryID = entry.ID
+				container.LastUpdateStatus = string(entry.Status)
+			}
+			break
 		}
 	}
 }

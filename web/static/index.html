@@ -374,8 +374,15 @@
 
     <main>
       <section id="view-status">
+        <div class="view-header settings-tabs-wrap">
+          <div class="settings-tabs" role="group" aria-label="Updates view">
+            <button type="button" class="settings-tab" id="updates-servers-mode" aria-pressed="true" aria-controls="status">Servers</button>
+            <button type="button" class="settings-tab" id="updates-queue-mode" aria-pressed="false" aria-controls="update-queue">Queue</button>
+          </div>
+        </div>
         <div id="status-hint" class="hint hidden"></div>
         <div id="status"></div>
+        <div id="update-queue" class="hidden"></div>
       </section>
 
       <section id="view-settings" class="hidden">

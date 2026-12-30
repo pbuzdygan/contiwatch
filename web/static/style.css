@@ -1570,6 +1570,53 @@ input::placeholder {
   gap: var(--s-3);
 }
 
+.update-queue-list {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.update-queue-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr) auto;
+  align-items: start;
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--r-card);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
+.update-queue-meta {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+}
+
+.update-queue-stale {
+  margin-inline-start: var(--s-2);
+  color: var(--status-warning);
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .update-queue-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .update-queue-item > div {
+    grid-column: 1;
+  }
+
+  .update-queue-item > button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+
 .server-card {
   border: 1px solid var(--color-border);
   border-radius: var(--r-card);
@@ -5632,7 +5679,8 @@ input::placeholder {
   color: var(--color-text);
 }
 
-.settings-tab[aria-selected="true"] {
+.settings-tab[aria-selected="true"],
+.settings-tab[aria-pressed="true"] {
   background: color-mix(in srgb, var(--color-primary), transparent 86%);
   border-color: color-mix(in srgb, var(--color-primary), transparent 60%);
   color: var(--color-primary);

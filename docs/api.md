@@ -62,7 +62,7 @@ Previews return `tz`, `now`, `next_runs`, and optional `error`. Invalid preview 
 | POST | `/api/scan/stop` | Cancel a scan/batch. |
 | GET | `/api/scan/state` | Controller scan running state. |
 | GET | `/api/status` | Last local/agent scan snapshot. |
-| GET | `/api/aggregate` | Controller local and remote status. A container includes `update_history_id` when a retained update references its original or replacement ID on that server. |
+| GET | `/api/aggregate` | Controller local and remote status. A container includes `update_history_id` and `last_update_status` when a retained update references its original or replacement ID on that server. A failed scan can include the previous observation and its original `checked_at` alongside the latest error. |
 | POST | `/api/update/{container_id}` | Update a selected container. |
 | POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. Returns `409` while a Compose operation or self-update is active. |
 
