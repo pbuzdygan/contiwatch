@@ -39,6 +39,7 @@ type Config struct {
 	ExperimentalFeatures            ExperimentalFeatures `json:"experimental_features"`
 	LocalServers                    []LocalServer        `json:"local_servers"`
 	RemoteServers                   []RemoteServer       `json:"remote_servers"`
+	StackStorageKeys                map[string]string    `json:"stack_storage_keys,omitempty"`
 }
 
 type SchedulerPlan struct {

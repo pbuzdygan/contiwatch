@@ -42,6 +42,8 @@ Controller resource requests select a server with `scope=local:{name}` or `scope
 | GET | `/api/servers/health?scope=local:{name}` | On-demand Docker health/storage summary; controller also supports `remote:{name}`. |
 | POST | `/api/status/refresh` | Pull last scan snapshots from online agents and update the stream. |
 
+Send `original_name` when editing a local or remote server to rename the existing entry and retain access to its saved stacks. A blank token in a remote edit preserves the existing token. Creating a remote entry or changing its URL returns `409` for a duplicate agent address. Existing duplicates include `duplicate_of` with the primary server name. A scan explicitly targeting a duplicate returns `409`.
+
 ## Scheduler
 
 | Method | Route | Contract |
@@ -60,13 +62,15 @@ Previews return `tz`, `now`, `next_runs`, and optional `error`. Invalid preview 
 | POST | `/api/scan/stop` | Cancel a scan/batch. |
 | GET | `/api/scan/state` | Controller scan running state. |
 | GET | `/api/status` | Last local/agent scan snapshot. |
-| GET | `/api/aggregate` | Controller local and remote status. |
+| GET | `/api/aggregate` | Controller local and remote status. A container includes `update_history_id` and `last_update_status` when a retained update references its original or replacement ID on that server. A failed scan can include the previous observation and its original `checked_at` alongside the latest error. |
 | POST | `/api/update/{container_id}` | Update a selected container. |
-| POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. |
+| POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. Returns `409` while a Compose operation or self-update is active. |
 
 ### Scan and update contracts
 
 Update results include `old_image_id`, `new_image_id`, and `applied_image_id` to diagnose tag/image mismatches. Scan entries mark the responding Contiwatch container with `self=true`; the controller updates that agent last and verifies its post-restart status. Runtime metadata supplements hostname detection. Legacy agents without the marker are recognized conservatively by their Contiwatch image and agent-style name.
+
+For a successful ordinary replacement, `updated: true` confirms that Docker reported the expected image and running or stopped state immediately after creation. Local and remote automatic updates record failures on the affected container in the scan result. A successful response does not imply a healthcheck passed.
 
 A full manual or scheduled batch has no shared deadline; individual remote operations remain bounded. Periodic scans are disabled by default and use the configured schedule when enabled. See [policies and scan behavior](user-guide.md#container-policies).
 
@@ -108,16 +112,37 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 | POST | `/api/stacks/validate` | Validate the interpolated Docker Compose model. |
 | POST | `/api/stacks/action` | Synchronous `up`, `down`, `pull`, `redeploy`, `start`, `stop`, `restart`, `kill`, or `rm`; compatibility path. |
 | POST | `/api/stacks/jobs` | Same request body as stack action; returns `202` with a job or `409` if one already runs for that stack. |
-| GET | `/api/stacks/jobs?id={job}` | Job status: `running`, `succeeded`, or `failed`, with error details where applicable. |
+| GET | `/api/stacks/jobs?id={job}` | Job status: `running`, `succeeded`, `failed`, or `unconfirmed`, with error details where applicable. |
 | POST | `/api/stacks/jobs/extend` | Body `{"id":"{job}"}`; extend the timeout by 10 minutes, forwarded to remote agents. |
+| GET / POST | `/api/stacks/jobs/submission` | Agent only. GET returns the current process `instance`. POST accepts the stack action plus `agent_instance` and a 32-character hexadecimal `submission_id`, used as the job ID. |
 
-Jobs include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
+To create a stack, send `create_only: true` to `/api/stacks/save`. An exact duplicate or a name that maps to the same Compose project as another stored stack on the server returns `409`. Existing colliding stacks include `project_conflict` in list and detail responses. Compose actions for these entries return `409` while their saved files remain accessible.
+
+The controller returns `503` before submitting a Compose action if the remote server is known to be offline. Its saved stack configuration remains available.
+
+Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
+
+Agents return `409` for new synchronous and background Compose actions while their self-update helper may still replace them. Existing job status remains available while the agent is online.
+
+Stack detail includes per-file save times (`updated_at` and optional `env_updated_at`) and a `history` object with independent `keep_compose` and `keep_env` flags. A previous file, where present, is represented by `compose` or `env` with `content` and `present`. For `.env`, a previous entry with `present: false` represents an absent file. The save endpoint accepts optional `keep_previous_compose` and `keep_previous_env` booleans. Omitted flags preserve existing settings. Saving with a flag set to false clears that file's previous version. Stack detail and save responses containing file history use `Cache-Control: no-store`.
+
+Remote jobs capture the stored Compose and optional `.env` files before acceptance. A save for the same project can return `409` while files are being captured, during a local action, or during a stack removal. The original controller/agent request shape is retained.
+
+The controller restores an interrupted stack save before reading, saving or running the stored configuration. The recovery record is private to the controller and is removed after the save or rollback completes.
+
+On the agent submission route, repeating the same ID and action inputs against the same instance returns the original job while it is retained. Changing the inputs for that ID returns `409`. A changed agent instance returns `412`. The controller makes at most two attempts on this route and uses the legacy routes when the agent does not advertise this capability.
+
+Stack detail and save responses include an overall `apply_status` and `file_apply_status` with separate `compose` and `env` values. A status is `applied` when the saved state matches the last confirmed Compose up or Redeploy, `pending` when it differs, and `unknown` when there is no confirmation at that level. The controller records the inputs used by the successful action, including when a legacy agent runs it synchronously. An older combined record can confirm both files if both match. Otherwise the individual file states stay unknown until a subsequent successful application.
 
 ## Events and notifications
 
 | Method | Route | Contract |
 | --- | --- | --- |
 | GET, POST, DELETE | `/api/logs` | Read, append, or clear application event logs. |
+| GET | `/api/logs?kind=stack-history` | Controller-only history of stack operations with scope, name, action, result, last reported stage, and timestamps. Retains the latest 1,000 operations within 30 days. |
+| GET | `/api/logs?kind=update-history` | Controller-only history of container update attempts with operation ID, scope, container name and ID, trigger, result, stage or failure summary, and timestamps. A verified replacement may include `replacement_id`. Retains the latest 1,000 attempts within 30 days. |
 | POST | `/api/notifications/test` | Body `webhook_url`; validates an official Discord HTTPS webhook URL and sends a test independently of saved notification settings. |
 
 Application event logs are separate from container log WebSockets. See [Discord notification scenarios](discord-webhook.md).
+
+Clearing application events leaves stack and update history intact. An operation that was running when the controller stopped is shown as unconfirmed. A recovered stack job can replace that result.

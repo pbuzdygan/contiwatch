@@ -22,7 +22,19 @@ docker compose down
 
 ## Build and run a local image
 
-Run these commands from the repository root. Replace the PIN placeholder before starting the container. Apply the same network restrictions as for Compose.
+From the repository root, set `APP_PIN` in your shell or supply an env file stored outside the checkout with `docker compose --env-file /path/to/contiwatch-local.env -f docker-compose-local.yml up -d --build`. Use a unique 4–8 digit PIN.
+
+Local `.env` files, runtime `config.json`, credential files and common build caches are ignored by Git. The Docker build context accepts the required source and build inputs and excludes those local files, including below the source directories. Git permits `.env.example` and `.env.sample` for placeholder-only examples.
+
+```bash
+docker compose -f docker-compose-local.yml up -d --build
+```
+
+[docker-compose-local.yml](../docker-compose-local.yml) builds `contiwatch-local:dev` from the current checkout and uses its own Compose project and data volume. Open `http://127.0.0.1:8081` on the development host. Use `CONTIWATCH_LOCAL_PORT` to change the host port, or `CONTIWATCH_LOCAL_BIND` to bind to a different address on a trusted network. For a remote development host, an SSH port forward can reach the default loopback listener without publishing it on the network.
+
+After editing the source, run the same command with `--build`. To start again using the image already built, omit `--build`. To follow logs, run `docker compose -f docker-compose-local.yml logs -f`.
+
+To run a local build directly with Docker instead, use the commands below from the repository root. Replace the PIN placeholder before starting the container and apply the same network restrictions.
 
 ```bash
 docker build -t contiwatch .

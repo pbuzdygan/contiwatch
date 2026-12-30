@@ -374,8 +374,15 @@
 
     <main>
       <section id="view-status">
+        <div class="view-header settings-tabs-wrap">
+          <div class="settings-tabs" role="group" aria-label="Updates view">
+            <button type="button" class="settings-tab" id="updates-servers-mode" aria-pressed="true" aria-controls="status">Servers</button>
+            <button type="button" class="settings-tab" id="updates-queue-mode" aria-pressed="false" aria-controls="update-queue">Queue</button>
+          </div>
+        </div>
         <div id="status-hint" class="hint hidden"></div>
         <div id="status"></div>
+        <div id="update-queue" class="hidden"></div>
       </section>
 
       <section id="view-settings" class="hidden">
@@ -1318,11 +1325,9 @@
 	            <label id="stack-name-row">
               <input type="text" id="stack-name-input" aria-label="Stack name" placeholder="my_stack_name">
 	            </label>
-	            <div class="stack-view-switcher" role="group" aria-label="Editor layout">
-	              <button id="stack-view-split" class="secondary btn-small is-active" type="button" aria-pressed="true">Split</button>
-	              <button id="stack-view-compose" class="secondary btn-small" type="button" aria-pressed="false">Compose</button>
-	              <button id="stack-view-env" class="secondary btn-small" type="button" aria-pressed="false">.env</button>
-	            </div>
+	            <button id="stack-view-split" class="secondary btn-small icon-action-btn has-tooltip is-active" type="button" aria-pressed="true" aria-label="Show one file" data-tooltip="Show one file">
+	              <span class="icon-action icon-layout-columns" aria-hidden="true"></span>
+	            </button>
 	            <span class="topbar-separator" aria-hidden="true"></span>
 	            <button
 	              id="stack-modal-save-icon"
@@ -1371,31 +1376,74 @@
 		            </button>
 	          </div>
 	          <div id="stack-modal-operation" class="stack-modal-operation hidden" role="status" aria-live="polite"></div>
-	          <div class="stack-editor-grid">
-	            <div class="stack-editor-main">
-	              <div class="stack-editor-heading">
-	                <label for="stack-compose-input">docker-compose.yml</label>
-	                <button id="stack-compose-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
-	              </div>
-	              <div id="stack-compose-editor" class="stack-editor"></div>
-	              <textarea id="stack-compose-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="services:"></textarea>
-	            </div>
-            <div class="stack-editor-env">
-              <div class="stack-env-label">
-                <div class="stack-editor-heading">
-                  <div class="stack-editor-title-group">
-                    <label for="stack-env-input">.env</label>
-                    <span title="Loaded automatically for Compose interpolation; env_file is only needed to pass variables into a container.">Used for ${VAR}; env_file is optional</span>
-                  </div>
-                  <div class="stack-editor-heading-actions">
-                    <button id="stack-env-wrap" class="secondary btn-small" type="button" aria-pressed="false">Wrap lines</button>
-                    <button id="stack-env-delete" class="secondary btn-small btn-danger-soft" type="button">Delete .env</button>
-                  </div>
+          <div class="stack-editor-grid">
+            <section class="stack-editor-main stack-file-panel" aria-label="Compose file">
+              <div class="stack-editor-heading">
+                <div class="stack-file-label">
+                  <span id="stack-compose-apply-status" class="stack-file-apply-status has-tooltip" role="img" tabindex="0" aria-label="docker-compose.yml: Apply status unknown">
+                    <span class="icon-action icon-stack-check" aria-hidden="true"></span>
+                  </span>
+                  <label for="stack-compose-input">docker-compose.yml</label>
                 </div>
-                <div id="stack-env-editor" class="stack-editor"></div>
-                <textarea id="stack-env-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="KEY=value"></textarea>
+                <div class="stack-editor-heading-actions">
+                  <button id="stack-compose-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
+                    <span class="icon-action icon-text-wrap" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-keep-compose" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable Compose version history" data-tooltip="Enable Compose version history">
+                    <span class="icon-action icon-versions" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-restore-compose" class="secondary btn-small icon-action-btn has-tooltip stack-load-previous" type="button" aria-disabled="true" aria-label="Version history is off" data-tooltip="Version history is off">
+                    <span class="icon-action icon-history" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-compose-expand" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Expand Compose" data-tooltip="Expand Compose">
+                    <span class="icon-action icon-arrow-autofit-width" aria-hidden="true"></span>
+                  </button>
+                </div>
               </div>
-            </div>
+              <div id="stack-compose-editor" class="stack-editor"></div>
+              <textarea id="stack-compose-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="services:"></textarea>
+              <div class="stack-file-footer">
+                <small id="stack-history-compose-saved"></small>
+                <small id="stack-history-compose-status"></small>
+              </div>
+            </section>
+            <section class="stack-editor-env stack-file-panel" aria-label="Environment file">
+              <div class="stack-editor-heading">
+                <div class="stack-file-label">
+                  <span id="stack-env-apply-status" class="stack-file-apply-status has-tooltip" role="img" tabindex="0" aria-label=".env: Apply status unknown">
+                    <span class="icon-action icon-stack-check" aria-hidden="true"></span>
+                  </span>
+                  <label for="stack-env-input">.env</label>
+                </div>
+                <div class="stack-editor-heading-actions">
+                  <button id="stack-env-wrap" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Wrap lines" data-tooltip="Wrap lines">
+                    <span class="icon-action icon-text-wrap" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-keep-env" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Enable .env version history" data-tooltip="Enable .env version history">
+                    <span class="icon-action icon-versions" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-restore-env" class="secondary btn-small icon-action-btn has-tooltip stack-load-previous" type="button" aria-disabled="true" aria-label="Version history is off" data-tooltip="Version history is off">
+                    <span class="icon-action icon-history" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-env-delete" class="secondary btn-small icon-action-btn has-tooltip btn-danger-soft hidden" type="button" aria-label="Remove .env" data-tooltip="Remove .env">
+                    <span id="stack-env-delete-icon" class="icon-action icon-trash" aria-hidden="true"></span>
+                  </button>
+                  <button id="stack-env-expand" class="secondary btn-small icon-action-btn has-tooltip" type="button" aria-pressed="false" aria-label="Expand .env" data-tooltip="Expand .env">
+                    <span class="icon-action icon-arrow-autofit-width" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </div>
+              <div id="stack-env-removal" class="stack-file-removal hidden">
+                <span role="status">.env will be removed on Save.</span>
+                <button id="stack-env-undo" class="secondary btn-small" type="button">Undo</button>
+              </div>
+              <div id="stack-env-editor" class="stack-editor"></div>
+              <textarea id="stack-env-input" class="stack-textarea hidden" rows="16" wrap="off" spellcheck="false" placeholder="KEY=value"></textarea>
+              <div class="stack-file-footer">
+                <small id="stack-history-env-saved"></small>
+                <small id="stack-history-env-status"></small>
+              </div>
+            </section>
           </div>
           <div id="stack-modal-error" class="stack-modal-error hidden" role="alert"></div>
           <div class="settings-actions">

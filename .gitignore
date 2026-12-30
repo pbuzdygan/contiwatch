@@ -1,6 +1,30 @@
+# Local credentials and runtime data
+.env
+.env.*
+!.env.example
+!.env.sample
+.aws/
+.docker/
+.kube/
+.ssh/
+.netrc
+.npmrc
+credentials
+credentials.json
+config.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.tfstate
+*.tfstate.*
+/data/
+/.ai/STATE.md
+
 # Local dependency and build caches
-/node_modules/
-/.gocache/
+node_modules/
+.gocache/
+.cache/
 
 # Generated CodeMirror bundle (built by `npm run build:cm6` before Go compilation)
 /web/static/vendor/cm6/

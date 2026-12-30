@@ -1,4 +1,7 @@
 const statusEl = document.getElementById("status");
+const updatesServersMode = document.getElementById("updates-servers-mode");
+const updatesQueueMode = document.getElementById("updates-queue-mode");
+const updateQueueEl = document.getElementById("update-queue");
 const scanBtn = document.getElementById("scan-btn");
 const statusSelectiveToggleBtn = document.getElementById("status-selective-toggle");
 const refreshStatusBtn = document.getElementById("refresh-status");
@@ -268,13 +271,27 @@ const stackComposeInput = document.getElementById("stack-compose-input");
 const stackEnvEditorEl = document.getElementById("stack-env-editor");
 const stackEnvInput = document.getElementById("stack-env-input");
 const stackViewSplitBtn = document.getElementById("stack-view-split");
-const stackViewComposeBtn = document.getElementById("stack-view-compose");
-const stackViewEnvBtn = document.getElementById("stack-view-env");
+const stackComposeExpandBtn = document.getElementById("stack-compose-expand");
+const stackEnvExpandBtn = document.getElementById("stack-env-expand");
 const stackComposeWrapBtn = document.getElementById("stack-compose-wrap");
 const stackEnvWrapBtn = document.getElementById("stack-env-wrap");
 const stackEnvDeleteBtn = document.getElementById("stack-env-delete");
 const stackModalErrorEl = document.getElementById("stack-modal-error");
+const stackEnvDeleteIcon = document.getElementById("stack-env-delete-icon");
+const stackEnvRemoval = document.getElementById("stack-env-removal");
+const stackEnvUndo = document.getElementById("stack-env-undo");
+const stackHistoryComposeSaved = document.getElementById("stack-history-compose-saved");
+const stackHistoryEnvSaved = document.getElementById("stack-history-env-saved");
+const stackKeepCompose = document.getElementById("stack-keep-compose");
+const stackKeepEnv = document.getElementById("stack-keep-env");
+const stackRestoreCompose = document.getElementById("stack-restore-compose");
+const stackRestoreEnv = document.getElementById("stack-restore-env");
+const stackHistoryComposeStatus = document.getElementById("stack-history-compose-status");
+const stackHistoryEnvStatus = document.getElementById("stack-history-env-status");
+let stackHistoryDetail = {};
 const stackModalOperationEl = document.getElementById("stack-modal-operation");
+const stackComposeApplyStatus = document.getElementById("stack-compose-apply-status");
+const stackEnvApplyStatus = document.getElementById("stack-env-apply-status");
 
 let currentScanController = null;
 let currentView = "status";
@@ -293,6 +310,8 @@ let scanActive = false;
 let scanRequestActive = false;
 let scanCompletionPending = false;
 let lastStatusResults = [];
+let updatesMode = "servers";
+let updateQueueLoadState = "loading";
 let scanStateOverrides = {};
 let currentScanStartedAtMs = null;
 let selectedScanScope = "all";
@@ -323,19 +342,24 @@ let checkingDebounceTimersByServerKey = {};
 let pendingSelfUpdates = {};
 let pendingSelfUpdateTimers = {};
 let logsLevelMode = "all";
+let operationHistorySelection = "";
+let operationHistoryReturnView = null;
+let operationHistoryFocusPending = false;
+let operationHistoryNavigationReady = false;
+let logsRefreshRequest = 0;
 let containersSelectedScope = "";
 let containersSortMode = "name:asc";
 let stacksSortMode = "name:asc";
 let imagesSortMode = "repository:asc";
 let containersRefreshTimer = null;
-const containersRefreshState = { inFlight: false };
+const containersRefreshState = {};
 let containersTableResourcesData = new Map();
 let containersTableResourcesUpdateInProgress = false;
 let containersTableResourcesRequestId = 0;
 let containersTableResourcesScope = "";
 let stacksRefreshTimer = null;
-const stacksRefreshState = { inFlight: false };
-const imagesRefreshState = { inFlight: false };
+const stacksRefreshState = {};
+const imagesRefreshState = {};
 let containersCache = new Map();
 let containersKillConfirming = new Set();
 let containersRemoveConfirming = new Set();
@@ -350,17 +374,15 @@ let imagesPullAutoCloseTimer = null;
 let imagesPullAutoCloseRemainingSec = 0;
 let imagesPullLastRef = "";
 let volumesSortMode = "name:asc";
-const volumesRefreshState = { inFlight: false };
+const volumesRefreshState = {};
 let volumesCache = [];
 let volumesActionConfirming = new Set();
 let currentVolumeDetails = null;
 let currentVolumeUsedBy = null;
 let networksSortMode = "name:asc";
-const networksRefreshState = { inFlight: false };
+const networksRefreshState = {};
 let networksCache = [];
 let networksActionConfirming = new Set();
-let networksRefreshRequestId = 0;
-let networksRefreshAbort = null;
 let networkDetailsRequestId = 0;
 let networkDetailsAbort = null;
 let networkDetailsSortMode = "name:asc";
@@ -406,14 +428,18 @@ let editingStackName = "";
 let composeEditor = null;
 let envEditor = null;
 let stackEditorView = "split";
+let stackEditorLastFile = "compose";
 let stackEnvExists = false;
 let stackEnvDeletePending = false;
 let stackEnvDeleteConfirming = false;
 let stackModalLoading = false;
 let stackModalSaving = false;
 let stackModalLoadFailed = false;
+let stackModalProjectConflict = "";
 let stackModalActionInProgress = "";
 let stackModalSavedValues = null;
+let stackModalScope = "";
+let stackFileApplyDetail = {};
 let serverHealthAbort = null;
 let pinGuardEnabled = false;
 let pinGuardUnlocked = true;
@@ -697,6 +723,8 @@ async function submitPinGuard() {
       if (pinGuardInput) pinGuardInput.value = "";
       setPinGuardState(true, true);
       initServerStream();
+      resumeStackJobs();
+      if (operationHistoryNavigationReady) showOperationHistoryFromLocation();
       return;
     }
     if (res.status === 429 || (payload && payload.error === "LOCKOUT")) {
@@ -1011,6 +1039,13 @@ function clearRemoteModalError() {
   remoteModalErrorEl.classList.add("hidden");
 }
 
+function followRenamedServer(type, previousName, name) {
+  if (previousName && previousName !== name && containersSelectedScope === `${type}:${previousName}`) {
+    containersSelectedScope = `${type}:${name}`;
+    clearContainersViewForServerSwitch();
+  }
+}
+
 function isValidStackName(name) {
   return /^[A-Za-z0-9_-]+$/.test(String(name || "").trim());
 }
@@ -1106,7 +1141,10 @@ function initComposeEditor() {
       body: JSON.stringify(payload),
       signal,
     }),
-    onChange: () => clearStackModalError(),
+    onChange: () => {
+      clearStackModalError();
+      updateStackApplyIcons();
+    },
     mode: "yaml",
     lint: true,
   });
@@ -1145,17 +1183,22 @@ function shouldSaveStackEnv() {
 function setStackEditorView(view) {
   const next = ["split", "compose", "env"].includes(view) ? view : "split";
   stackEditorView = next;
+  if (next !== "split") stackEditorLastFile = next;
   if (stackModal) stackModal.dataset.editorView = next;
-  [
-    [stackViewSplitBtn, "split"],
-    [stackViewComposeBtn, "compose"],
-    [stackViewEnvBtn, "env"],
-  ].forEach(([button, value]) => {
-    if (!button) return;
-    const active = value === next;
+  for (const [button, view, idleLabel, activeLabel] of [
+    [stackViewSplitBtn, "split", "Show both files", "Show one file"],
+    [stackComposeExpandBtn, "compose", "Expand Compose", "Return to split view"],
+    [stackEnvExpandBtn, "env", "Expand .env", "Return to split view"],
+  ]) {
+    if (!button) continue;
+    const active = view === next;
+    const label = active ? activeLabel : idleLabel;
     button.classList.toggle("is-active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
-  });
+    button.setAttribute("aria-pressed", String(active));
+    button.setAttribute("aria-label", label);
+    button.dataset.tooltip = label;
+    if (tooltipTarget === button) showTooltip(button);
+  }
   window.setTimeout(() => {
     if (composeEditor && typeof composeEditor.requestMeasure === "function") composeEditor.requestMeasure();
     if (envEditor && typeof envEditor.requestMeasure === "function") envEditor.requestMeasure();
@@ -1170,7 +1213,8 @@ function setStackModalLoading(loading) {
 
 function updateStackModalBusyState() {
   const isBusy = stackModalLoading || stackModalSaving || Boolean(stackModalActionInProgress);
-  [stackModalSave, stackModalSaveIcon, stackModalComposeUp, stackModalComposeDown, stackModalRedeploy, stackModalRestart]
+  const offline = isRemoteStackTargetOffline(stackModalScope);
+  [stackModalSave, stackModalSaveIcon]
     .filter(Boolean)
     .forEach((button) => { button.disabled = isBusy || stackModalLoadFailed; });
   [stackModalClose, stackModalCancel].filter(Boolean)
@@ -1182,6 +1226,7 @@ function updateStackModalBusyState() {
     if (typeof editor.setReadOnly === "function") editor.setReadOnly(isBusy || stackModalLoadFailed);
   });
   updateStackEnvDeleteButton();
+  refreshStackHistoryControls();
   [
     [stackModalComposeUp, "up"],
     [stackModalComposeDown, "down"],
@@ -1189,6 +1234,7 @@ function updateStackModalBusyState() {
     [stackModalRestart, "restart"],
   ].forEach(([button, action]) => {
     if (!button) return;
+    button.disabled = isBusy || stackModalLoadFailed || Boolean(stackModalProjectConflict) || offline;
     const active = stackModalActionInProgress === action;
     button.classList.toggle("is-pulsing", active);
     button.setAttribute("aria-busy", active ? "true" : "false");
@@ -1204,19 +1250,87 @@ function setStackModalOperation(action, message, variant = "") {
   stackModalOperationEl.className = `stack-modal-operation${variant ? ` is-${variant}` : ""}${text ? "" : " hidden"}`;
 }
 
-function updateStackEnvDeleteButton() {
-  if (!stackEnvDeleteBtn) return;
-  stackEnvDeleteBtn.disabled = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress)
-    || (!stackEnvExists && getEnvValue().trim() === "");
-  if (stackEnvDeletePending) {
-    stackEnvDeleteBtn.textContent = "Undo deletion";
-    stackEnvDeleteBtn.classList.add("is-active");
-    stackEnvDeleteBtn.classList.remove("is-confirming");
-    return;
+function isRemoteStackTargetOffline(scope) {
+  return scope.startsWith("remote:") && cachedServerInfo[scope]?.status === "offline";
+}
+
+function refreshStackTargetAvailability() {
+  if (!stackModal || stackModal.classList.contains("hidden")) return;
+  updateStackModalBusyState();
+  if (stackModalLoading || stackModalLoadFailed || stackModalProjectConflict || stackModalActionInProgress) return;
+  const message = "Server is offline. Compose actions are unavailable.";
+  if (isRemoteStackTargetOffline(stackModalScope)) {
+    setStackModalOperation("", message, "warning");
+  } else if (stackModalOperationEl?.textContent === message) {
+    setStackModalOperation("", "");
   }
-  stackEnvDeleteBtn.textContent = stackEnvDeleteConfirming ? "Confirm delete" : "Delete .env";
+}
+
+function setStackApplyStatus(detail = {}) {
+  const fallback = detail.apply_status === "applied" ? "applied" : "unknown";
+  stackFileApplyDetail = detail.file_apply_status || { compose: fallback, env: fallback };
+  updateStackApplyIcons();
+}
+
+function updateStackApplyIcons() {
+  const saved = stackModalSavedValues;
+  const messages = {
+    applied: "Used in last successful deployment",
+    pending: "Awaiting deployment",
+    unknown: "Apply status unknown",
+    draft: "Unsaved changes",
+  };
+  const icons = [
+    [stackComposeApplyStatus, "docker-compose.yml", "compose", saved && saved.compose !== getComposeValue()],
+    [stackEnvApplyStatus, ".env", "env", saved && (saved.env !== getEnvValue() || saved.useEnv !== shouldSaveStackEnv())],
+  ];
+  for (const [icon, name, file, dirty] of icons) {
+    if (!icon) continue;
+    const state = dirty ? "draft" : stackFileApplyDetail[file];
+    const message = Object.hasOwn(messages, state) ? messages[state] : messages.unknown;
+    icon.dataset.state = state || "unknown";
+    icon.dataset.tooltip = message;
+    icon.setAttribute("aria-label", `${name}: ${message}`);
+    if (tooltipTarget === icon) showTooltip(icon);
+  }
+}
+
+async function refreshStackApplyStatus({ scope, name, action }) {
+  if (action !== "up" && action !== "redeploy") return;
+  const saved = stackModalSavedValues;
+  if (!saved || scope !== stackModalScope || name !== saved.name) return;
+  let detail;
+  try {
+    detail = await fetchJSON(`/api/stacks/get?scope=${encodeURIComponent(scope)}&name=${encodeURIComponent(name)}`);
+  } catch {
+    // The operation succeeded, but its saved configuration status is unavailable.
+  }
+  if (saved === stackModalSavedValues && scope === stackModalScope) setStackApplyStatus(detail || {});
+}
+
+function updateStackEnvDeleteButton() {
+  updateStackApplyIcons();
+  const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
+  if (stackEnvRemoval) stackEnvRemoval.classList.toggle("hidden", !stackEnvDeletePending);
+  if (stackEnvUndo) stackEnvUndo.disabled = busy || !stackEnvDeletePending;
+  if (!stackEnvDeleteBtn) return;
+  stackEnvDeleteBtn.classList.toggle("hidden", !stackEnvExists || stackEnvDeletePending);
+  stackEnvDeleteBtn.disabled = busy || stackEnvDeletePending || !stackEnvExists;
+  const action = stackEnvDeleteConfirming ? "Confirm removal" : "Remove .env";
+  stackEnvDeleteBtn.setAttribute("aria-label", action);
+  stackEnvDeleteBtn.dataset.tooltip = action;
   stackEnvDeleteBtn.classList.toggle("is-confirming", stackEnvDeleteConfirming);
-  stackEnvDeleteBtn.classList.remove("is-active");
+  stackEnvDeleteBtn.classList.toggle("btn-danger", stackEnvDeleteConfirming);
+  stackEnvDeleteBtn.classList.toggle("btn-danger-soft", !stackEnvDeleteConfirming);
+  stackEnvDeleteBtn.classList.toggle("secondary", !stackEnvDeleteConfirming);
+  if (stackEnvDeleteIcon) {
+    stackEnvDeleteIcon.classList.toggle("icon-trash", !stackEnvDeleteConfirming);
+    stackEnvDeleteIcon.classList.toggle("icon-check", stackEnvDeleteConfirming);
+  }
+  if (tooltipTarget === stackEnvDeleteBtn) {
+    if (stackEnvDeletePending || !stackEnvExists) hideTooltip();
+    else showTooltip(stackEnvDeleteBtn);
+  }
 }
 
 function toggleEditorWrap(editor, button) {
@@ -1225,7 +1339,98 @@ function toggleEditorWrap(editor, button) {
   editor.setLineWrapping(next);
   button.setAttribute("aria-pressed", next ? "true" : "false");
   button.classList.toggle("is-active", next);
-  button.textContent = next ? "No wrap" : "Wrap lines";
+  const action = next ? "No wrap" : "Wrap lines";
+  button.setAttribute("aria-label", action);
+  button.dataset.tooltip = action;
+  if (tooltipTarget === button) showTooltip(button);
+}
+
+function stackHistoryEnabled(button) {
+  return button?.getAttribute("aria-pressed") === "true";
+}
+
+function toggleStackHistory(button) {
+  if (!button || button.disabled) return;
+  button.setAttribute("aria-pressed", String(!stackHistoryEnabled(button)));
+  refreshStackHistoryControls();
+  if (tooltipTarget === button) showTooltip(button);
+}
+
+function setStackHistory(detail = {}) {
+  stackHistoryDetail = detail;
+  stackKeepCompose?.setAttribute("aria-pressed", String(Boolean(detail.history?.keep_compose)));
+  stackKeepEnv?.setAttribute("aria-pressed", String(Boolean(detail.history?.keep_env)));
+  refreshStackHistoryControls();
+}
+
+function refreshStackHistoryControls() {
+  const busy = stackModalLoading || stackModalSaving || stackModalLoadFailed || Boolean(stackModalActionInProgress);
+  const history = stackHistoryDetail.history || {};
+  const controls = [
+    [stackKeepCompose, stackRestoreCompose, stackHistoryComposeSaved, stackHistoryComposeStatus,
+      history.compose, stackHistoryDetail.updated_at, "Compose"],
+    [stackKeepEnv, stackRestoreEnv, stackHistoryEnvSaved, stackHistoryEnvStatus,
+      history.env, stackHistoryDetail.env_updated_at, ".env"],
+  ];
+  for (const [keep, restore, saved, status, previous, savedAt, file] of controls) {
+    if (!keep || !restore || !status) continue;
+    const enabled = stackHistoryEnabled(keep);
+    const action = `${enabled ? "Disable" : "Enable"} ${file} version history`;
+    keep.disabled = busy;
+    keep.setAttribute("aria-label", action);
+    keep.dataset.tooltip = action;
+
+    const available = enabled && Boolean(previous);
+    let restoreLabel = "Version history is off";
+    if (enabled) {
+      restoreLabel = !previous ? "No previous version yet"
+        : previous.present ? "Load previous version as draft" : "Use previous state: no .env file";
+    }
+    restore.disabled = busy;
+    restore.setAttribute("aria-disabled", String(busy || !available));
+    restore.setAttribute("aria-label", restoreLabel);
+    restore.dataset.tooltip = restoreLabel;
+    if (tooltipTarget === restore) showTooltip(restore);
+
+    if (saved) {
+      saved.textContent = savedAt ? `Saved ${new Date(savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "No saved file";
+    }
+    status.textContent = previous
+      ? (enabled ? "Previous version available" : "Saving will remove the previous version")
+      : (enabled ? "No previous version yet" : "History off");
+  }
+}
+
+function loadPreviousStackFile(file) {
+  const previous = stackHistoryDetail.history?.[file];
+  const button = file === "env" ? stackRestoreEnv : stackRestoreCompose;
+  if (!previous || !button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+  const isEnv = file === "env";
+  const saved = stackModalSavedValues;
+  const current = getStackModalValues();
+  const dirty = saved && (isEnv
+    ? current.env !== saved.env || current.useEnv !== saved.useEnv
+    : current.compose !== saved.compose);
+  const changesDraft = isEnv
+    ? current.useEnv !== previous.present || (previous.present && current.env !== previous.content)
+    : current.compose !== previous.content;
+  if (dirty && changesDraft && !window.confirm(`Replace unsaved changes in ${isEnv ? ".env" : "docker-compose.yml"}?`)) return;
+
+  if (isEnv) {
+    if (previous.present) {
+      setEnvValue(previous.content);
+      stackEnvExists = true;
+    }
+    stackEnvDeletePending = !previous.present;
+    stackEnvDeleteConfirming = false;
+    updateStackEnvDeleteButton();
+  } else {
+    setComposeValue(previous.content);
+    updateStackApplyIcons();
+    if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
+  }
+  clearStackModalError();
+  if (previous.present) notify({ type: "info", message: "Previous version loaded as an unsaved draft." });
 }
 
 async function openStackModal(name = "") {
@@ -1236,6 +1441,7 @@ async function openStackModal(name = "") {
     return;
   }
   editingStackName = name ? String(name) : "";
+  stackModalScope = scope;
   if (stackModalTitle) {
     stackModalTitle.textContent = editingStackName ? `Edit stack: ${editingStackName}` : "New stack";
   }
@@ -1248,15 +1454,18 @@ async function openStackModal(name = "") {
   }
   setComposeValue("");
   setEnvValue("");
+  setStackHistory();
   stackEnvExists = false;
   stackEnvDeletePending = false;
   stackEnvDeleteConfirming = false;
   stackModalLoadFailed = false;
+  stackModalProjectConflict = "";
   if (!stackModalActionInProgress) setStackModalOperation("", "");
   updateStackEnvDeleteButton();
   clearStackModalError();
   stackModalSavedValues = getStackModalValues();
-  setStackEditorView(window.matchMedia("(max-width: 960px)").matches ? "compose" : stackEditorView);
+  setStackApplyStatus();
+  setStackEditorView(stackEditorView);
   stackModal.classList.remove("hidden");
   stackModal.setAttribute("aria-hidden", "false");
   if (editingStackName) {
@@ -1267,10 +1476,14 @@ async function openStackModal(name = "") {
         setComposeValue(payload.compose_yaml || "");
         setEnvValue(payload.env || "");
         stackEnvExists = Boolean(payload.has_env);
+        setStackHistory(payload);
         stackModalSavedValues = getStackModalValues();
+        setStackApplyStatus(payload);
         updateStackEnvDeleteButton();
         if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
         clearStackModalError();
+        stackModalProjectConflict = payload.project_conflict || "";
+        if (stackModalProjectConflict) setStackModalOperation("", stackModalProjectConflict, "warning");
       }
     } catch (err) {
       stackModalLoadFailed = true;
@@ -1278,9 +1491,11 @@ async function openStackModal(name = "") {
       return;
     } finally {
       setStackModalLoading(false);
+      refreshStackTargetAvailability();
     }
   } else if (stackNameInput) {
     stackNameInput.focus();
+    refreshStackTargetAvailability();
   }
 }
 
@@ -1290,6 +1505,8 @@ function getStackModalValues() {
     compose: getComposeValue(),
     env: getEnvValue(),
     useEnv: shouldSaveStackEnv(),
+    keepCompose: stackHistoryEnabled(stackKeepCompose),
+    keepEnv: stackHistoryEnabled(stackKeepEnv),
   };
 }
 
@@ -1300,6 +1517,8 @@ function getStackModalChangedFields() {
   if (current.name !== stackModalSavedValues.name) fields.push("Name");
   if (current.compose !== stackModalSavedValues.compose) fields.push("Compose (docker-compose.yml)");
   if (current.env !== stackModalSavedValues.env || current.useEnv !== stackModalSavedValues.useEnv) fields.push(".env");
+  if (current.keepCompose !== stackModalSavedValues.keepCompose) fields.push("Compose version history");
+  if (current.keepEnv !== stackModalSavedValues.keepEnv) fields.push(".env version history");
   return fields;
 }
 
@@ -1323,11 +1542,13 @@ function closeStackModal({ discardChanges = false } = {}) {
   stackModal.setAttribute("aria-hidden", "true");
   editingStackName = "";
   stackModalSavedValues = null;
+  stackModalScope = "";
 }
 
 async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {}) {
   if (stackModalLoading || stackModalSaving || stackModalLoadFailed) return false;
-  const scope = containersSelectedScope;
+  const scope = stackModalScope;
+  const createOnly = !editingStackName;
   if (!scope) {
     showToast("Select server first.");
     return false;
@@ -1368,17 +1589,29 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
       showStackModalError(message);
       return false;
     }
-    await fetchJSON("/api/stacks/save", {
+    const saved = await fetchJSON("/api/stacks/save", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scope, name, compose_yaml: composeYml, env, use_env: useEnv }),
+      body: JSON.stringify({
+        scope, name, compose_yaml: composeYml, env, use_env: useEnv, create_only: createOnly,
+        keep_previous_compose: stackHistoryEnabled(stackKeepCompose),
+        keep_previous_env: stackHistoryEnabled(stackKeepEnv),
+      }),
     });
+    if (createOnly) {
+      editingStackName = name;
+      if (stackModalTitle) stackModalTitle.textContent = `Edit stack: ${name}`;
+      stackNameRow?.classList.add("hidden");
+      if (stackNameInput) stackNameInput.value = name;
+    }
+    if (saved?.history) setStackHistory(saved);
     stackEnvExists = useEnv;
     if (stackEnvDeletePending) setEnvValue("");
     stackEnvDeletePending = false;
     stackEnvDeleteConfirming = false;
     updateStackEnvDeleteButton();
     stackModalSavedValues = getStackModalValues();
+    setStackApplyStatus(saved || {});
     await refreshStacks({ silent: true });
     stackModalSaving = false;
     updateStackModalBusyState();
@@ -1399,10 +1632,14 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
 }
 
 async function runStackActionFromModal(action) {
-  if (stackModalLoading || stackModalSaving || stackModalLoadFailed || stackModalActionInProgress) return;
-  const scope = containersSelectedScope;
+  if (stackModalLoading || stackModalSaving || stackModalLoadFailed || stackModalActionInProgress || stackModalProjectConflict) return;
+  const scope = stackModalScope;
   if (!scope) {
     showToast("Select server first.");
+    return;
+  }
+  if (isRemoteStackTargetOffline(scope)) {
+    setStackModalOperation("", "Server is offline. Compose action was not submitted.", "warning");
     return;
   }
   const name = editingStackName || (stackNameInput ? stackNameInput.value.trim() : "");
@@ -1429,11 +1666,24 @@ async function runStackActionFromModal(action) {
     return;
   }
   setStackModalOperation(action, progressLabels[action] || "Running stack action…", "progress");
-  const completed = await runStackAction(name, action);
+  let lastStage = "";
+  let unconfirmed = false;
+  const completed = await runStackAction(name, action, (job) => {
+    if (job.status === "unconfirmed") {
+      unconfirmed = true;
+      return;
+    }
+    lastStage = stackJobStageLabel(job);
+    setStackModalOperation(action, lastStage || progressLabels[action] || "Running stack action…", "progress");
+  }, scope);
   if (completed) {
     setStackModalOperation("", successLabels[action] || "Stack action completed.", "success");
+  } else if (unconfirmed) {
+    setStackModalOperation("", "Stack action result unconfirmed. Check the stack state.", "warning");
   } else {
-    setStackModalOperation("", "Stack action failed. Check the error notification for details.", "error");
+    setStackModalOperation("", lastStage
+      ? `Stack action failed · ${lastStage}. Check the error notification for details.`
+      : "Stack action failed. Check the error notification for details.", "error");
   }
 }
 
@@ -1538,6 +1788,7 @@ function buildDetailsTitle(name) {
 function buildContainerCard(container, result, canUpdateStopped, variant) {
   const card = document.createElement("div");
   card.className = "details-card";
+  card.dataset.containerId = container.id;
 
   const name = document.createElement("strong");
   name.className = "details-card-title";
@@ -1558,6 +1809,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   name.append(titleIcon, titleText);
   card.appendChild(name);
 
+  const scanError = String(container.error || "");
+  const updateFailed = scanError.startsWith("update failed:");
   const statusLine = document.createElement("div");
   let statusLabel = "Up to date";
   let statusClass = "details-card-status success";
@@ -1574,10 +1827,27 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     statusLabel = "Skipped";
     statusClass = "details-card-status warning";
     statusIcon = '<svg xmlns="http://www.w3.org/2000/svg" class="details-card-status-icon icon icon-tabler icons-tabler-outline icon-tabler-chevrons-right" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 7l5 5l-5 5" /><path d="M13 7l5 5l-5 5" /></svg>';
+  } else if (variant === "failed") {
+    statusLabel = "Scan failed";
+    statusClass = "details-card-status warning";
+    statusIcon = "";
+  }
+  if (updateFailed) {
+    statusLabel = scanError.startsWith("update failed: update result unconfirmed:")
+      ? "Update unconfirmed"
+      : "Update failed";
+    statusClass = "details-card-status warning";
+    statusIcon = "";
   }
   statusLine.className = statusClass;
   statusLine.innerHTML = `${statusIcon}<span>${statusLabel}</span>`;
   card.appendChild(statusLine);
+  if (variant === "failed") {
+    const reason = document.createElement("p");
+    reason.className = "details-card-state";
+    reason.textContent = scanError.replace(/^update failed:\s*/, "");
+    card.appendChild(reason);
+  }
 
   const isSelfContainer = Boolean(container.self);
   const isLocalSelfContainer = result.local && isSelfContainer;
@@ -1585,6 +1855,7 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   const pendingKey = pendingSelfUpdateKey(serverKey, container.name);
   const isPendingSelfUpdate = Boolean(pendingSelfUpdates[pendingKey] && pendingSelfUpdates[pendingKey] > Date.now());
   const updateStoppedEnabled = Boolean(currentConfig && currentConfig.update_stopped_containers);
+  const targetHold = updateTargetAvailability(result, statusServerConfig(result)).held;
   const canUpdate =
     container.update_available &&
     !container.updated &&
@@ -1593,7 +1864,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     !updateInProgress &&
     (container.running || canUpdateStopped) &&
     !isLocalSelfContainer &&
-    !isPendingSelfUpdate;
+    !isPendingSelfUpdate &&
+    !targetHold;
   const blockedByStoppedSetting =
     container.update_available &&
     !container.updated &&
@@ -1603,7 +1875,8 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
     !container.running &&
     !updateStoppedEnabled &&
     !isLocalSelfContainer &&
-    !isPendingSelfUpdate;
+    !isPendingSelfUpdate &&
+    !targetHold;
 
   const actions = document.createElement("div");
   actions.className = "details-card-actions";
@@ -1639,14 +1912,15 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   const currentImageID = container.image_id || "unknown";
   const newImageID = container.new_image_id || "unknown";
   let infoText = `Current image: ${currentImageID}\nNew image: ${newImageID}`;
-  if (container.error && String(container.error).startsWith("skipped: digest unknown")) {
-    const errText = String(container.error);
+  if (updateFailed && variant !== "failed") {
+    infoText += `\n${scanError}`;
+  } else if (scanError.startsWith("skipped: digest unknown")) {
     let reason = "registry/local digest unavailable";
-    if (errText.includes("local digest unavailable")) {
+    if (scanError.includes("local digest unavailable")) {
       reason = "local digest unavailable";
-    } else if (errText.includes("registry digest unavailable")) {
+    } else if (scanError.includes("registry digest unavailable")) {
       reason = "registry digest unavailable";
-    } else if (errText.includes("registry error")) {
+    } else if (scanError.includes("registry error")) {
       reason = "registry error";
     }
     infoText += `\nSkipped: digest unknown (${reason}).`;
@@ -1654,6 +1928,11 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
   infoPanel.textContent = infoText;
 
   updateBtn.addEventListener("click", async () => {
+    const held = updateTargetAvailability(result, statusServerConfig(result)).held;
+    if (held) {
+      notify({ type: "warning", message: held });
+      return;
+    }
     if (blockedByStoppedSetting) {
       showToast(
         "Cannot update: container is stopped. Change settings to update stopped containers."
@@ -1727,11 +2006,33 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
 
   actions.appendChild(updateBtn);
   actions.appendChild(infoBtn);
+  if (/^[a-f0-9]{32}$/.test(container.update_history_id || "")) {
+    const historyBtn = document.createElement("button");
+    historyBtn.type = "button";
+    historyBtn.className = "btn-small secondary";
+    historyBtn.textContent = "History";
+    historyBtn.setAttribute("aria-label", `Update history for ${container.name || "container"}`);
+    historyBtn.addEventListener("click", () => {
+      closeDetailsModal();
+      const hash = `#update-operation=${container.update_history_id}`;
+      if (window.location.hash === hash) {
+        showOperationHistoryFromLocation();
+      } else {
+        window.location.hash = hash;
+      }
+    });
+    actions.appendChild(historyBtn);
+  }
   actions.appendChild(updateState);
   card.appendChild(actions);
   card.appendChild(infoPanel);
 
   return card;
+}
+
+function hasContainerFailure(container) {
+  const error = String(container.error || "");
+  return Boolean(error && !error.startsWith("skipped:"));
 }
 
 function buildDetailsContent(result, canUpdateStopped) {
@@ -1779,11 +2080,14 @@ function buildDetailsContent(result, canUpdateStopped) {
   const updatedContainers = result.containers
     .filter((container) => container.updated)
     .sort((a, b) => a.name.localeCompare(b.name));
+  const failedContainers = result.containers
+    .filter(hasContainerFailure)
+    .sort((a, b) => a.name.localeCompare(b.name));
   const updateRequired = result.containers
-    .filter((container) => container.update_available && !container.updated && !String(container.error || "").startsWith("skipped:"))
+    .filter((container) => container.update_available && !container.updated && !container.error)
     .sort((a, b) => a.name.localeCompare(b.name));
   const upToDate = result.containers
-    .filter((container) => !container.update_available && !container.updated && !String(container.error || "").startsWith("skipped:"))
+    .filter((container) => !container.update_available && !container.updated && !container.error)
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const updatesGroup = document.createElement("details");
@@ -1867,6 +2171,31 @@ function buildDetailsContent(result, canUpdateStopped) {
   skippedGroup.appendChild(skippedGrid);
   wrapper.appendChild(skippedGroup);
 
+  const failedGroup = document.createElement("details");
+  failedGroup.className = "details-group";
+  failedGroup.dataset.group = "failed";
+  const failedSummary = document.createElement("summary");
+  failedSummary.className = "details-group-header";
+  failedSummary.innerHTML = `
+    <span class="details-group-label">
+      <svg xmlns="http://www.w3.org/2000/svg" class="details-group-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17v.01"/><path d="M5.07 19h13.86a2 2 0 0 0 1.74 -3l-6.93 -12a2 2 0 0 0 -3.48 0l-6.93 12a2 2 0 0 0 1.74 3"/></svg>
+      <span>Failed</span>
+      <span class="details-count">${failedContainers.length}</span>
+    </span>
+  `;
+  const failedGrid = document.createElement("div");
+  failedGrid.className = "details-card-grid";
+  if (failedContainers.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "details-empty";
+    empty.textContent = "No failed containers.";
+    failedGrid.appendChild(empty);
+  } else {
+    failedContainers.forEach((container) => failedGrid.appendChild(buildContainerCard(container, result, canUpdateStopped, "failed")));
+  }
+  failedGroup.append(failedSummary, failedGrid);
+  wrapper.appendChild(failedGroup);
+
   const scannedGroup = document.createElement("details");
   scannedGroup.className = "details-group";
   scannedGroup.dataset.group = "scanned";
@@ -1896,7 +2225,7 @@ function buildDetailsContent(result, canUpdateStopped) {
   return wrapper;
 }
 
-function openDetailsModal(result, canUpdateStopped) {
+function openDetailsModal(result, canUpdateStopped, containerID = "") {
   if (!detailsModal || !detailsBody) return;
   currentDetailsServerKey = serverScopeKey(result);
   detailsBody.innerHTML = "";
@@ -1907,8 +2236,15 @@ function openDetailsModal(result, canUpdateStopped) {
   }
   detailsModal.classList.remove("hidden");
   detailsModal.setAttribute("aria-hidden", "false");
-  if (detailsCloseBtn) {
-    detailsCloseBtn.focus();
+  const card = containerID && Array.from(detailsBody.querySelectorAll(".details-card"))
+    .find((entry) => entry.dataset.containerId === containerID);
+  if (card) {
+    card.closest("details").open = true;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "nearest" });
+  } else {
+    detailsCloseBtn?.focus();
   }
 }
 
@@ -1932,6 +2268,19 @@ function updateDetailsModal(result, canUpdateStopped) {
 }
 
 function renderStatus(results) {
+  const selective = isSelectiveScanEnabled();
+  if (selective) updatesMode = "servers";
+  const showQueue = updatesMode === "queue";
+  updatesServersMode.setAttribute("aria-pressed", String(!showQueue));
+  updatesQueueMode.setAttribute("aria-pressed", String(showQueue));
+  updatesQueueMode.disabled = selective;
+  statusEl.classList.toggle("hidden", showQueue);
+  updateQueueEl.classList.toggle("hidden", !showQueue);
+  if (showQueue) {
+    statusHintEl.classList.add("hidden");
+    renderUpdateQueue(results);
+    return;
+  }
   statusEl.innerHTML = "";
   if (!results || results.length === 0) {
     statusEl.textContent = "No scan data yet.";
@@ -2148,12 +2497,11 @@ function renderStatus(results) {
       ? result.containers.filter((container) => String(container.error || "").startsWith("skipped:")).length
       : 0;
     const failed = hasCheckedAt && Array.isArray(result.containers)
-      ? result.containers.filter((container) => {
-        const error = String(container.error || "");
-        return error && !error.startsWith("skipped:");
-      }).length
+      ? result.containers.filter(hasContainerFailure).length
       : 0;
-    const upToDate = totalScanned > 0 ? Math.max(0, totalScanned - updates - updated - skipped - failed) : 0;
+    const upToDate = hasCheckedAt && Array.isArray(result.containers)
+      ? result.containers.filter((container) => !container.update_available && !container.updated && !container.error).length
+      : 0;
 
     const upToDateEl = document.createElement("span");
     upToDateEl.className = `summary-metric${hasCheckedAt && upToDate > 0 ? " metric-success" : ""}`;
@@ -2298,6 +2646,175 @@ function renderStatus(results) {
 
   applySidebarFilter();
 }
+
+function statusServerConfig(result) {
+  const servers = result.local ? cachedLocals : cachedRemotes;
+  return servers.find((server) => server.name === result.server_name);
+}
+
+function updateTargetAvailability(result, server) {
+  const status = normalizeQuery(cachedServerInfo[serverScopeKey(result)]?.status);
+  const scanState = normalizeQuery(result.scan_state);
+  let stale = "";
+  if (status === "offline") stale = "Server is offline.";
+  else if (status === "restarting") stale = "Agent is restarting.";
+  else if (result.error || scanState === "error" || scanState === "cancelled") stale = "Last scan did not complete.";
+
+  let held = stale;
+  if (server?.maintenance) held = "Server is in maintenance.";
+  else if (server?.duplicate_of) held = "Server shares an agent address with another entry.";
+  return { stale, held };
+}
+
+function updateQueueItemState(container, target, local, canUpdateStopped) {
+  const error = String(container.error || "");
+  const outcome = container.last_update_status || (
+    error.startsWith("update failed: update result unconfirmed:") ? "unconfirmed"
+      : error.startsWith("update failed:") ? "failed" : ""
+  );
+  if (outcome === "running") return { state: "In progress", reason: "" };
+  if (container.policy === "skip" || error.startsWith("skipped: policy")) {
+    return { state: "Skipped", reason: "Updates are disabled by container policy." };
+  }
+  if (error.startsWith("skipped: digest unknown")) {
+    return { state: "Skipped", reason: "The image digest could not be verified." };
+  }
+  if (error.startsWith("skipped:")) return { state: "Skipped", reason: "The last scan skipped this container." };
+  if (container.update_available && !container.updated) {
+    let held = target.held;
+    if (!held && local && container.self) held = "Update the controller outside ContiWatch.";
+    if (!held && container.paused) held = "Container is paused.";
+    if (!held && !container.running && !canUpdateStopped) held = "Updates for stopped containers are disabled.";
+    if (held) return { state: "Held", reason: held };
+    if (outcome === "failed" || outcome === "unconfirmed") {
+      return { state: operationHistoryOutcome(outcome)[1], reason: "An update is still available." };
+    }
+    return {
+      state: "Pending",
+      reason: container.policy === "update" ? "Eligible for an automatic update on a scan." : "Waiting for a manual update.",
+    };
+  }
+  if (outcome) return { state: operationHistoryOutcome(outcome)[1], reason: "" };
+  if (container.updated) return { state: "Succeeded", reason: "" };
+  if (error) return { state: "Failed", reason: "The last scan could not check this container." };
+  return null;
+}
+
+function renderUpdateQueue(results) {
+  const activeContainer = document.activeElement?.dataset.queueTarget;
+  const canUpdateStopped = Boolean(currentConfig?.update_stopped_containers);
+  const queue = [];
+  for (const result of results || []) {
+    const target = updateTargetAvailability(result, statusServerConfig(result));
+    for (const container of result.containers || []) {
+      const item = updateQueueItemState(container, target, result.local, canUpdateStopped);
+      if (item) queue.push({ result, container, item, target });
+    }
+  }
+  const priority = ["Pending", "In progress", "Failed", "Result unconfirmed", "Held", "Skipped", "Succeeded"];
+  queue.sort((a, b) => priority.indexOf(a.item.state) - priority.indexOf(b.item.state) ||
+    String(a.container.name || "").localeCompare(String(b.container.name || "")) ||
+    serverScopeKey(a.result).localeCompare(serverScopeKey(b.result)));
+
+  updateQueueEl.replaceChildren();
+  if (updateQueueLoadState === "error" && queue.length) {
+    const warning = document.createElement("p");
+    warning.className = "hint";
+    warning.textContent = "Could not refresh the update queue. Showing the last loaded observations.";
+    updateQueueEl.append(warning);
+  }
+  const empty = document.createElement("p");
+  empty.className = "hint";
+  empty.id = "update-queue-empty";
+  empty.textContent = updateQueueLoadState === "loading" ? "Loading updates…"
+    : updateQueueLoadState === "error" && !queue.length ? "Update queue unavailable."
+    : queue.length ? "No matching updates." : "No updates in the queue. Run a scan to check for updates.";
+  empty.hidden = queue.length > 0;
+  empty.setAttribute("role", "status");
+  updateQueueEl.append(empty);
+  if (!queue.length) return;
+
+  const list = document.createElement("ul");
+  list.className = "update-queue-list";
+  list.setAttribute("aria-label", "Container updates");
+  for (const { result, container, item, target } of queue) {
+    const row = document.createElement("li");
+    row.className = "update-queue-item";
+    row.dataset.search = [container.name, result.server_name, container.image, item.state, item.reason].filter(Boolean).join(" ");
+    const identity = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = container.name || container.id;
+    const server = document.createElement("span");
+    server.className = "update-queue-meta";
+    server.textContent = result.server_name || "Server";
+    identity.append(name, server);
+
+    const image = document.createElement("div");
+    const imageRef = document.createElement("span");
+    imageRef.textContent = container.image || "Image unavailable";
+    image.append(imageRef);
+    if (container.image_id) {
+      const current = document.createElement("span");
+      current.className = "update-queue-meta";
+      current.textContent = `Observed: ${container.image_id}`;
+      image.append(current);
+    }
+    if (container.new_image_id && container.new_image_id !== container.image_id) {
+      const candidate = document.createElement("span");
+      candidate.className = "update-queue-meta";
+      candidate.textContent = `Candidate: ${container.new_image_id}`;
+      image.append(candidate);
+    }
+
+    const status = document.createElement("div");
+    const state = document.createElement("strong");
+    state.textContent = item.state;
+    status.append(state);
+    if (target.stale) {
+      const stale = document.createElement("span");
+      stale.className = "update-queue-stale";
+      stale.textContent = "Stale";
+      status.append(stale);
+    }
+    const lastAttempt = container.last_update_status ? operationHistoryOutcome(container.last_update_status)[1] : "";
+    const observed = new Date(result.checked_at || 0);
+    const observation = observed.getTime() > 0 ? `Last scan: ${observed.toLocaleString()}` : "Scan time unavailable";
+    const notes = [item.reason,
+      target.stale !== item.reason ? target.stale : "",
+      lastAttempt && lastAttempt !== item.state ? `Last attempt: ${lastAttempt}` : "", observation];
+    for (const note of notes.filter(Boolean)) {
+      const meta = document.createElement("span");
+      meta.className = "update-queue-meta";
+      meta.textContent = note;
+      status.append(meta);
+    }
+
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "secondary btn-small";
+    details.textContent = "Details";
+    details.dataset.queueTarget = JSON.stringify([serverScopeKey(result), container.id]);
+    details.setAttribute("aria-label", `Details for ${name.textContent} on ${server.textContent}`);
+    details.addEventListener("click", () => openDetailsModal(result, canUpdateStopped, container.id));
+    row.append(identity, image, status, details);
+    list.append(row);
+  }
+  updateQueueEl.append(list);
+  applySidebarFilter();
+  if (activeContainer) {
+    const details = Array.from(list.querySelectorAll("button")).find((button) => button.dataset.queueTarget === activeContainer);
+    if (details && !details.closest("li").classList.contains("filtered-out")) details.focus({ preventScroll: true });
+  }
+}
+
+updatesServersMode.addEventListener("click", () => {
+  updatesMode = "servers";
+  renderStatus(lastStatusResults.length ? lastStatusResults : buildStatusPlaceholders());
+});
+updatesQueueMode.addEventListener("click", () => {
+  updatesMode = "queue";
+  renderStatus(lastStatusResults);
+});
 
 function closeServerHealthModal() {
   if (serverHealthAbort) {
@@ -2619,6 +3136,12 @@ function buildServersNameRow(item, statusLabel) {
   typeWrap.appendChild(typeIcon);
 
   row.append(nameIconWrap, nameEl, typeWrap);
+  if (item.server.duplicate_of) {
+    const duplicate = document.createElement("span");
+    duplicate.className = "server-status-pill server-status-maintenance";
+    duplicate.textContent = `Duplicate of ${item.server.duplicate_of}`;
+    row.appendChild(duplicate);
+  }
   return row;
 }
 
@@ -2862,6 +3385,7 @@ function mergeServerInfoSnapshot(list) {
       cachedServerInfo[key] = item;
     }
   });
+  refreshStackTargetAvailability();
 }
 
 function normalizeQuery(value) {
@@ -2985,6 +3509,18 @@ function applySidebarFilter(queryOverride) {
     return;
   }
   if (currentView !== "status") return;
+  if (updatesMode === "queue") {
+    const items = Array.from(updateQueueEl.querySelectorAll(".update-queue-item"));
+    if (!items.length) return;
+    let visible = false;
+    items.forEach((item) => {
+      const match = !query || normalizeQuery(item.dataset.search).includes(query);
+      item.classList.toggle("filtered-out", !match);
+      visible ||= match;
+    });
+    updateQueueEl.querySelector("#update-queue-empty").hidden = visible;
+    return;
+  }
   const cards = Array.from(statusEl ? statusEl.querySelectorAll(".server-card") : []);
   cards.forEach((el) => {
     const source = el.dataset && el.dataset.search ? el.dataset.search : el.textContent;
@@ -3189,12 +3725,21 @@ function getLogsLevelLabel(mode) {
       return "Warn";
     case "error":
       return "Error";
+    case "stack-history":
+      return "Stack history";
+    case "update-history":
+      return "Update history";
     default:
       return "All";
   }
 }
 
+function isOperationHistoryMode(mode) {
+  return mode === "stack-history" || mode === "update-history";
+}
+
 function renderLogsLevelButton(mode) {
+  clearLogsBtn?.classList.toggle("hidden", isOperationHistoryMode(mode));
   if (!logsLevelBtn) return;
   const content = logsLevelBtn.querySelector(".logs-level-btn-content");
   if (!content) return;
@@ -3225,6 +3770,8 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     { value: "info", label: "Info" },
     { value: "warn", label: "Warn" },
     { value: "error", label: "Error" },
+    { value: "stack-history", label: "Stack history" },
+    { value: "update-history", label: "Update history" },
   ];
   logsLevelMenu.innerHTML = "";
   options.forEach((option) => {
@@ -3237,6 +3784,7 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     button.textContent = option.label;
     button.addEventListener("click", () => {
       logsLevelMode = option.value;
+      clearOperationHistorySelection();
       renderLogsLevelButton(logsLevelMode);
       updateLogsLevelMenu(logsLevelMode);
       closeLogsLevelMenu();
@@ -3930,7 +4478,8 @@ function updateContainersSortUI() {
 }
 
 function getScopeInfo(scope) {
-  const [type, name] = String(scope || "").split(":");
+  const [type, ...parts] = String(scope || "").split(":");
+  const name = parts.join(":");
   if (!type || !name) return null;
   const server = type === "local"
     ? cachedLocals.find((item) => item.name === name)
@@ -3947,23 +4496,17 @@ function isSelectedScope(scope) {
   return scope === containersSelectedScope;
 }
 
-/**
- * Runs a refresh bound to the currently selected server without overlapping
- * requests of the same kind. Responses for a server that is no longer selected
- * are ignored by the task, and a follow-up run is started when the selection
- * changed mid-flight, so the view never stays on the previous server's data.
- */
-async function runScopedRefresh(state, rerun, task) {
-  if (state.inFlight) return;
-  state.inFlight = true;
+async function runScopedRefresh(state, task) {
   const scope = containersSelectedScope;
+  if (state.request?.scope === scope) return;
+  state.request?.controller.abort();
+  const controller = new AbortController();
+  const request = { scope, controller };
+  state.request = request;
   try {
-    await task(scope);
+    await task(scope, controller.signal);
   } finally {
-    state.inFlight = false;
-    if (!isSelectedScope(scope)) {
-      rerun().catch(() => {});
-    }
+    if (state.request === request) state.request = null;
   }
 }
 
@@ -4277,10 +4820,8 @@ function setContainersViewMode(mode) {
     setMobileContainerPickerOpen(next, !hasSelection);
   }
   if (next !== "networks") {
-    if (networksRefreshAbort) {
-      networksRefreshAbort.abort();
-      networksRefreshAbort = null;
-    }
+    networksRefreshState.request?.controller.abort();
+    networksRefreshState.request = null;
     if (networkDetailsAbort) {
       networkDetailsAbort.abort();
       networkDetailsAbort = null;
@@ -5527,6 +6068,10 @@ function updateContainersServerOptions() {
  * slow response never leaves the old list (or its search filter) on screen.
  */
 function clearContainersViewForServerSwitch() {
+  for (const state of [containersRefreshState, stacksRefreshState, imagesRefreshState, networksRefreshState, volumesRefreshState]) {
+    state.request?.controller.abort();
+    state.request = null;
+  }
   const loading = "Loading…";
   if (containersViewMode === "stacks") {
     clearStacksTable(loading);
@@ -5880,10 +6425,10 @@ function renderContainers(list, scope) {
 
 async function refreshContainers(options = {}) {
   if (!containersTableBody) return;
-  await runScopedRefresh(containersRefreshState, () => refreshContainers(options), (scope) => loadContainers(scope));
+  await runScopedRefresh(containersRefreshState, loadContainers);
 }
 
-async function loadContainers(scope) {
+async function loadContainers(scope, signal) {
   if (!scope) {
     clearContainersTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -5891,8 +6436,8 @@ async function loadContainers(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/containers?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/containers?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load containers.";
       clearContainersTable("No containers data available.");
@@ -5910,7 +6455,7 @@ async function loadContainers(scope) {
     }
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearContainersTable("No containers data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -6064,6 +6609,7 @@ function clearStacksTable(message) {
 }
 
 function formatStackContainers(stack) {
+  if (stack.status === "unknown") return "—";
   const total = Number(stack.containers_total || 0);
   const running = Number(stack.containers_running || 0);
   return total > 0 ? `${running}/${total}` : "0";
@@ -6184,8 +6730,13 @@ function updateStackRow(entry, stack) {
   cells[0].appendChild(document.createTextNode(stack.name));
   cells[1].textContent = "";
   const optimistic = getStackStatusOverride(stack.name, stack);
-  cells[1].appendChild(buildStackStatusBadge(optimistic || stack.status));
-  cells[2].textContent = formatStackContainers(stack);
+  const badge = buildStackStatusBadge(stack.project_conflict ? "project_conflict" : optimistic || stack.status);
+  if (stack.project_conflict) {
+    badge.classList.add("has-tooltip");
+    badge.dataset.tooltip = stack.project_conflict;
+  }
+  cells[1].appendChild(badge);
+  cells[2].textContent = stack.project_conflict ? "—" : formatStackContainers(stack);
   const actionsCell = cells[3];
   let actionsWrap = actionsCell.querySelector(".containers-actions");
   if (!actionsWrap) {
@@ -6197,6 +6748,10 @@ function updateStackRow(entry, stack) {
     actionsWrap.innerHTML = "";
   }
   const editBtn = buildStackActionButton("icon-edit", "Edit stack", () => openStackModal(stack.name));
+  if (stack.project_conflict) {
+    actionsWrap.append(editBtn);
+    return;
+  }
   const upBtn = buildStackActionButton("icon-chevrons-up", "Compose up", () => runStackAction(stack.name, "up"), "btn-success");
   const downBtn = buildStackActionButton("icon-chevrons-down", "Compose down", () => runStackAction(stack.name, "down"), "btn-warning");
   const redeployBtn = buildStackActionButton(
@@ -6302,10 +6857,10 @@ function renderStacks(list) {
 
 async function refreshStacks(options = {}) {
   if (!stacksTableBody) return;
-  await runScopedRefresh(stacksRefreshState, () => refreshStacks(options), (scope) => loadStacks(scope));
+  await runScopedRefresh(stacksRefreshState, loadStacks);
 }
 
-async function loadStacks(scope) {
+async function loadStacks(scope, signal) {
   if (!scope) {
     clearStacksTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -6313,8 +6868,8 @@ async function loadStacks(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/stacks?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/stacks?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     const list = payload && Array.isArray(payload.stacks) ? payload.stacks : [];
     if (payload && payload.error) {
       renderStacks(list);
@@ -6329,7 +6884,7 @@ async function loadStacks(scope) {
     renderStacks(list);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearStacksTable("No stacks data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -6694,10 +7249,10 @@ function renderImages(list) {
 
 async function refreshImages(options = {}) {
   if (!imagesTableBody) return;
-  await runScopedRefresh(imagesRefreshState, () => refreshImages(options), (scope) => loadImages(scope));
+  await runScopedRefresh(imagesRefreshState, loadImages);
 }
 
-async function loadImages(scope) {
+async function loadImages(scope, signal) {
   if (!scope) {
     clearImagesTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -6705,8 +7260,8 @@ async function loadImages(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/images?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/images?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load images.";
       clearImagesTable("No images data available.");
@@ -6717,7 +7272,7 @@ async function loadImages(scope) {
     renderImages(list, scope);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearImagesTable("No images data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -6931,25 +7486,19 @@ function renderNetworks(list) {
 
 async function refreshNetworks(options = {}) {
   if (!networksTableBody) return;
-  await runScopedRefresh(networksRefreshState, () => refreshNetworks(options), (scope) => loadNetworks(scope));
+  await runScopedRefresh(networksRefreshState, loadNetworks);
 }
 
-async function loadNetworks(scope) {
+async function loadNetworks(scope, signal) {
   if (!scope) {
     clearNetworksTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
     return;
   }
   updateContainersStatus(scope, "");
-  if (networksRefreshAbort) {
-    networksRefreshAbort.abort();
-  }
-  const requestId = (networksRefreshRequestId += 1);
-  const controller = new AbortController();
-  networksRefreshAbort = controller;
   try {
-    const payload = await fetchJSON(`/api/networks?scope=${encodeURIComponent(scope)}`, { signal: controller.signal });
-    if (requestId !== networksRefreshRequestId || !isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/networks?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load networks.";
       clearNetworksTable("No networks data available.");
@@ -6961,7 +7510,7 @@ async function loadNetworks(scope) {
     updateContainersStatus(scope, "");
   } catch (err) {
     if (err && err.name === "AbortError") return;
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearNetworksTable("No networks data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -7708,10 +8257,10 @@ function renderVolumes(list) {
 
 async function refreshVolumes(options = {}) {
   if (!volumesTableBody) return;
-  await runScopedRefresh(volumesRefreshState, () => refreshVolumes(options), (scope) => loadVolumes(scope));
+  await runScopedRefresh(volumesRefreshState, loadVolumes);
 }
 
-async function loadVolumes(scope) {
+async function loadVolumes(scope, signal) {
   if (!scope) {
     clearVolumesTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -7719,8 +8268,8 @@ async function loadVolumes(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/volumes?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/volumes?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load volumes.";
       clearVolumesTable("No volumes data available.");
@@ -7731,7 +8280,7 @@ async function loadVolumes(scope) {
     renderVolumes(list);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearVolumesTable("No volumes data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -7962,11 +8511,14 @@ async function runImageRemove() {
   }
 }
 
-async function runStackAction(name, action) {
+async function runStackAction(name, action, onProgress, scope = containersSelectedScope) {
   if (!name || !action) return false;
-  const scope = containersSelectedScope;
   if (!scope) {
     showToast("Select server first.");
+    return false;
+  }
+  if (isRemoteStackTargetOffline(scope)) {
+    notify({ type: "warning", message: "Server is offline. Compose action was not submitted." });
     return false;
   }
   const optimisticByAction = {
@@ -7986,6 +8538,7 @@ async function runStackAction(name, action) {
       updateStackRow(cached, cached.data);
     }
   }
+  let jobID = "";
   try {
     clearStacksActionConfirmations();
     const job = await fetchJSON("/api/stacks/jobs", {
@@ -7993,7 +8546,10 @@ async function runStackAction(name, action) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scope, name, action }),
     });
-    await waitForStackJob(job, name, action);
+    const reference = { id: job.id, scope, name, action };
+    jobID = reference.id;
+    rememberStackJob(reference);
+    await waitForStackJob(reference, job, onProgress);
     markStackStatusOverrideCompleted(name);
     await refreshStacks({ silent: true });
     const normalized = String(action || "").toLowerCase();
@@ -8009,11 +8565,20 @@ async function runStackAction(name, action) {
     };
     const toastType = ["down", "stop", "kill", "rm"].includes(normalized) ? "warning" : "success";
     const label = labelByAction[normalized] || normalized;
-    notify({ type: toastType, message: `Stack ${name}: ${label}` });
+    notify({ type: toastType, message: `Stack ${name}: ${label}`, actions: stackHistoryToastActions(jobID) });
     return true;
   } catch (err) {
     stackStatusOverrides.delete(name);
-    notify({ type: "error", message: err.message || "Stack action failed." });
+    if (err.code === "stack_job_unconfirmed" || err.code === "pin_required") {
+      if (onProgress) onProgress({ status: "unconfirmed" });
+    }
+    if (err.code !== "pin_required") {
+      notify({
+        type: err.code === "stack_job_unconfirmed" ? "warning" : "error",
+        message: err.message || "Stack action failed.",
+        actions: stackHistoryToastActions(jobID),
+      });
+    }
     return false;
   }
 }
@@ -8021,6 +8586,55 @@ async function runStackAction(name, action) {
 const STACK_JOB_POLL_INTERVAL_MS = 2000;
 const STACK_JOB_SLOW_WARNING_MS = 90 * 1000;
 const STACK_JOB_MAX_POLL_FAILURES = 10;
+
+const stackJobsStorageKey = "contiwatch_stack_jobs";
+const activeStackJobPolls = new Set();
+
+function readStoredStackJobs() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(stackJobsStorageKey) || "[]");
+    if (Array.isArray(saved)) {
+      return saved.filter((job) => job && typeof job.id === "string" && /^[a-f0-9]{32}$/.test(job.id)
+        && typeof job.scope === "string" && typeof job.name === "string" && typeof job.action === "string");
+    }
+  } catch {
+    // Polling in the current page works even when session storage is unavailable.
+  }
+  return [];
+}
+
+function writeStoredStackJobs(jobs) {
+  try {
+    if (jobs.length > 0) sessionStorage.setItem(stackJobsStorageKey, JSON.stringify(jobs));
+    else sessionStorage.removeItem(stackJobsStorageKey);
+  } catch {
+    // The browser may block session storage.
+  }
+}
+
+function rememberStackJob(reference) {
+  writeStoredStackJobs([...readStoredStackJobs().filter(({ id }) => id !== reference.id), reference]);
+}
+
+function resumeStackJobs() {
+  for (const reference of readStoredStackJobs()) {
+    if (activeStackJobPolls.has(reference.id)) continue;
+    const target = `Stack ${reference.name} (${reference.scope})`;
+    waitForStackJob(reference)
+      .then(() => notify({
+        type: "success", message: `${target}: ${reference.action} completed.`, actions: stackHistoryToastActions(reference.id),
+      }))
+      .catch((err) => {
+        if (err.code === "pin_required") return;
+        const unconfirmed = err.code === "stack_job_unconfirmed";
+        notify({
+          type: unconfirmed ? "warning" : "error",
+          message: unconfirmed ? err.message : `${target}: ${reference.action} failed. ${err.message}`,
+          actions: stackHistoryToastActions(reference.id),
+        });
+      });
+  }
+}
 
 function delay(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -8034,38 +8648,90 @@ function formatDurationShort(ms) {
   return seconds === 0 ? `${minutes} min` : `${minutes} min ${seconds}s`;
 }
 
+function stackJobStageLabel(job) {
+  const labels = new Map([
+    ["pull", "Pulling images"],
+    ["up", "Starting services"],
+    ["down", "Stopping and removing services"],
+    ["restart", "Restarting services"],
+    ["start", "Starting existing services"],
+    ["stop", "Stopping services"],
+    ["kill", "Killing services"],
+    ["rm", "Removing services"],
+  ]);
+  if (job.action === "redeploy" && job.stage === "up") {
+    return "Images pulled · Starting services";
+  }
+  return labels.get(job.stage) || "";
+}
+
 /**
  * Polls a background stack job until it finishes. Shortly before the job's
  * deadline a warning toast offers to extend it; if nobody extends it the
  * server-side timeout ends the action. Throws with the job error on failure.
  */
-async function waitForStackJob(initialJob, name, action) {
+async function waitForStackJob(reference, initialJob = null, onProgress) {
+  const { id, name, action, scope } = reference;
   const tracker = { job: initialJob, warnedDeadline: "" };
-  const warningId = `stack-job-slow-${initialJob.id}`;
+  const warningId = `stack-job-slow-${id}`;
+  const progressId = `stack-job-progress-${id}`;
+  const target = `Stack ${name} (${scope})`;
+  let reportedStage;
   let failures = 0;
+  activeStackJobPolls.add(id);
   try {
-    while (tracker.job.status === "running") {
-      maybeWarnSlowStackJob(tracker, warningId, name, action);
-      await delay(STACK_JOB_POLL_INTERVAL_MS);
+    while (!tracker.job || tracker.job.status === "running") {
+      if (tracker.job) {
+        const stage = stackJobStageLabel(tracker.job);
+        if (stage !== reportedStage) {
+          reportedStage = stage;
+          if (onProgress) {
+            onProgress(tracker.job);
+          } else {
+            notify({ id: progressId, type: "info", message: `${target} · ${stage || "Action in progress"}`,
+              timeoutMs: tracker.job.remaining_ms });
+          }
+        }
+        maybeWarnSlowStackJob(tracker, warningId, name, action);
+      }
+      if (tracker.job || failures > 0) await delay(STACK_JOB_POLL_INTERVAL_MS);
       try {
-        tracker.job = await fetchJSON(`/api/stacks/jobs?id=${encodeURIComponent(initialJob.id)}`);
+        const job = await fetchJSON(`/api/stacks/jobs?id=${encodeURIComponent(id)}`);
+        if (job?.id !== id || !["running", "succeeded", "failed", "unconfirmed"].includes(job.status)) {
+          throw new Error("Invalid stack job status.");
+        }
+        tracker.job = job;
         failures = 0;
       } catch (err) {
-        if (err.status === 404 || err.code === "pin_required") {
-          throw new Error(err.status === 404
-            ? `Stack ${name}: ${action} status was lost (Contiwatch restarted?). Check the stack state.`
-            : err.message);
+        if (err.code === "pin_required") throw err;
+        const missing = err.status === 404;
+        if (missing || ++failures >= STACK_JOB_MAX_POLL_FAILURES) {
+          if (missing) writeStoredStackJobs(readStoredStackJobs().filter((job) => job.id !== id));
+          const reason = missing ? "The controller no longer has this job." : "No usable status was received from the controller.";
+          throw Object.assign(new Error(`${target}: ${action} result unconfirmed. ${reason} Check the stack state.`), {
+            code: "stack_job_unconfirmed",
+          });
         }
-        failures += 1;
-        if (failures >= STACK_JOB_MAX_POLL_FAILURES) throw err;
       }
     }
+    writeStoredStackJobs(readStoredStackJobs().filter((job) => job.id !== id));
   } finally {
+    activeStackJobPolls.delete(id);
     removeToast(warningId);
+    removeToast(progressId);
+  }
+  if (tracker.job.status === "unconfirmed") {
+    throw Object.assign(new Error(`${target}: ${action} result unconfirmed. Check the stack state.`), {
+      code: "stack_job_unconfirmed",
+    });
   }
   if (tracker.job.status !== "succeeded") {
-    throw new Error(tracker.job.error || "Stack action failed.");
+    if (onProgress) onProgress(tracker.job);
+    const stage = stackJobStageLabel(tracker.job);
+    const message = tracker.job.error || "Stack action failed.";
+    throw new Error(stage ? `${stage} · ${message}` : message);
   }
+  await refreshStackApplyStatus(reference);
   return tracker.job;
 }
 
@@ -8194,6 +8860,7 @@ function applyStatusResults(results) {
     });
   }
   lastStatusResults = Array.isArray(results) ? results : [];
+  updateQueueLoadState = "ready";
   Object.entries(pendingSelfUpdates).forEach(([key, expiresAt]) => {
     if (!expiresAt || expiresAt <= Date.now()) {
       delete pendingSelfUpdates[key];
@@ -8235,8 +8902,14 @@ function applyStatusResults(results) {
 }
 
 async function refreshStatus() {
-  const results = await fetchJSON("/api/aggregate");
-  return applyStatusResults(results);
+  try {
+    const results = await fetchJSON("/api/aggregate");
+    return applyStatusResults(results);
+  } catch (error) {
+    updateQueueLoadState = "error";
+    if (updatesMode === "queue") renderUpdateQueue(lastStatusResults);
+    throw error;
+  }
 }
 
 function upsertStatusResult(next) {
@@ -8329,6 +9002,7 @@ function dispatchServerStreamEvent(frame) {
         const existing = cachedServerInfo[key];
         if (shouldReplaceServerInfo(existing, info)) {
           cachedServerInfo[key] = info;
+          if (key === stackModalScope) refreshStackTargetAvailability();
         }
         renderServers(cachedLocals, cachedRemotes);
         if (currentView === "status") {
@@ -8495,30 +9169,125 @@ async function refreshReleaseStatus() {
   maybeNotifyReleaseUpdate(release);
 }
 
+function formatStackHistoryEntry(entry) {
+  const actions = {
+    up: "Compose up", down: "Compose down", pull: "Compose pull", redeploy: "Redeploy",
+    restart: "Restart stack", start: "Start stack", stop: "Stop stack", kill: "Kill stack", rm: "Remove stack",
+  };
+  const [level, outcome] = operationHistoryOutcome(entry.status);
+  const action = Object.hasOwn(actions, entry.action) ? actions[entry.action] : "Stack action";
+  const stage = stackJobStageLabel(entry);
+  return {
+    id: entry.id,
+    timestamp: entry.started_at,
+    level,
+    message: [entry.scope, entry.name, action, outcome, stage].filter(Boolean).join(" · "),
+  };
+}
+
+function operationHistoryOutcome(status) {
+  const outcomes = {
+    running: ["info", "In progress"], succeeded: ["info", "Succeeded"],
+    failed: ["error", "Failed"], unconfirmed: ["warn", "Result unconfirmed"],
+    skipped: ["warn", "Skipped"],
+  };
+  return Object.hasOwn(outcomes, status) ? outcomes[status] : outcomes.unconfirmed;
+}
+
+function formatUpdateHistoryEntry(entry) {
+  const triggers = { manual: "Manual update", scan: "Scan", scheduled: "Scheduled scan" };
+  const trigger = Object.hasOwn(triggers, entry.trigger) ? triggers[entry.trigger] : "Update";
+  const [level, outcome] = operationHistoryOutcome(entry.status);
+  return {
+    id: entry.id,
+    timestamp: entry.started_at,
+    level,
+    message: [entry.scope, entry.name || entry.container_id, trigger, outcome, entry.stage].filter(Boolean).join(" · "),
+  };
+}
+
+function stackHistoryToastActions(id) {
+  return /^[a-f0-9]{32}$/.test(id || "") ? [{ label: "Details", href: `#stack-operation=${id}` }] : [];
+}
+
+function clearOperationHistorySelection() {
+  if (!operationHistorySelection) return;
+  operationHistorySelection = "";
+  operationHistoryFocusPending = false;
+  operationHistoryReturnView = null;
+  if (/^#(?:stack|update)-operation=/.test(window.location.hash)) {
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }
+}
+
+function showOperationHistoryFromLocation() {
+  if (!operationHistoryNavigationReady || (pinGuardEnabled && !pinGuardUnlocked)) return;
+  const match = /^#(stack|update)-operation=([a-f0-9]{32})$/.exec(window.location.hash);
+  if (!match) {
+    const previous = operationHistoryReturnView;
+    if (!previous) return;
+    clearOperationHistorySelection();
+    logsLevelMode = previous.mode;
+    renderLogsLevelButton(logsLevelMode);
+    updateLogsLevelMenu();
+    setView(previous.view);
+    return;
+  }
+  if (!operationHistorySelection) {
+    operationHistoryReturnView = { view: currentView, mode: logsLevelMode };
+  }
+  operationHistorySelection = match[2];
+  operationHistoryFocusPending = true;
+  logsLevelMode = `${match[1]}-history`;
+  renderLogsLevelButton(logsLevelMode);
+  updateLogsLevelMenu();
+  setView("logs");
+}
+
 async function refreshLogs() {
   if (!logsListEl) return;
-  if (viewLogsEl.classList.contains("hidden")) return;
+  if (viewLogsEl.classList.contains("hidden") || (pinGuardEnabled && !pinGuardUnlocked)) return;
+  const request = ++logsRefreshRequest;
+  const level = logsLevelMode || "all";
+  const history = isOperationHistoryMode(level);
+  const stackHistory = level === "stack-history";
+  const historyLabel = getLogsLevelLabel(level);
+  const selectionKey = stackHistory ? "stackOperationId" : "updateOperationId";
   try {
-    const logs = await fetchJSON("/api/logs");
-    const level = logsLevelMode || "all";
+    const logs = await fetchJSON(history ? `/api/logs?kind=${level}` : "/api/logs");
+    if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     const list = Array.isArray(logs) ? logs : [];
-    const filtered = level === "all" ? list : list.filter((entry) => entry.level === level);
+    const filtered = history ? list.map(stackHistory ? formatStackHistoryEntry : formatUpdateHistoryEntry)
+      : level === "all" ? list : list.filter((entry) => entry.level === level);
     filtered.sort((a, b) => {
       if (typeof a.seq === "number" && typeof b.seq === "number") {
         return b.seq - a.seq;
       }
       return new Date(b.timestamp) - new Date(a.timestamp);
     });
+    const selectedID = history ? operationHistorySelection : "";
+    const retainFocus = selectedID && document.activeElement?.dataset[selectionKey] === selectedID;
+    const found = selectedID && filtered.some((entry) => entry.id === selectedID);
     logsListEl.innerHTML = "";
-    if (!filtered || filtered.length === 0) {
+    let focusTarget = null;
+    if ((selectedID && !found) || filtered.length === 0) {
       const empty = document.createElement("p");
-      empty.textContent = "No logs yet.";
+      empty.textContent = selectedID ? `This ${stackHistory ? "stack operation" : "update"} is unavailable in history.`
+        : history ? `No ${historyLabel.toLowerCase()} in the last 30 days.` : "No logs yet.";
       logsListEl.appendChild(empty);
-      return;
+      if (selectedID) {
+        empty.dataset[selectionKey] = selectedID;
+        focusTarget = empty;
+      }
     }
     filtered.forEach((entry) => {
       const row = document.createElement("div");
       row.className = "log-row";
+      if (selectedID && entry.id === selectedID) {
+        row.classList.add("log-row-selected");
+        row.dataset[selectionKey] = entry.id;
+        focusTarget = row;
+      }
       const ts = new Date(entry.timestamp).toLocaleString();
       const level = String(entry.level || "info").toLowerCase();
       const levelClass = `log-level log-level-${level}`;
@@ -8534,10 +9303,17 @@ async function refreshLogs() {
       row.append(tsEl, levelEl, msgEl);
       logsListEl.appendChild(row);
     });
+    if (focusTarget && (operationHistoryFocusPending || retainFocus)) {
+      focusTarget.tabIndex = -1;
+      focusTarget.focus({ preventScroll: true });
+      if (operationHistoryFocusPending) focusTarget.scrollIntoView({ block: "nearest" });
+      operationHistoryFocusPending = false;
+    }
   } catch (err) {
+    if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     logsListEl.innerHTML = "";
     const empty = document.createElement("p");
-    empty.textContent = "Logs unavailable. Add a server in Servers to enable operational logs.";
+    empty.textContent = history ? `${historyLabel} unavailable.` : "Logs unavailable. Add a server in Servers to enable operational logs.";
     logsListEl.appendChild(empty);
   }
 }
@@ -8838,6 +9614,26 @@ function renderToast(entry) {
     const actions = document.createElement("div");
     actions.className = "toast__actions";
     entry.actions.forEach((action) => {
+      if (action.href) {
+        const link = document.createElement("a");
+        link.className = "toast__details-link";
+        link.href = action.href;
+        link.textContent = action.label;
+        link.addEventListener("click", (event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          if (stackModal && !stackModal.classList.contains("hidden")) {
+            closeStackModal();
+            if (!stackModal.classList.contains("hidden")) {
+              event.preventDefault();
+              return;
+            }
+          }
+          removeToast(entry.id);
+          if (window.location.hash === action.href) showOperationHistoryFromLocation();
+        });
+        message.append(" ", link);
+        return;
+      }
       const actionBtn = document.createElement("button");
       actionBtn.type = "button";
       actionBtn.className = "secondary toast__action";
@@ -8848,7 +9644,7 @@ function renderToast(entry) {
       });
       actions.appendChild(actionBtn);
     });
-    content.appendChild(actions);
+    if (actions.childElementCount > 0) content.appendChild(actions);
   }
   const closeBtn = document.createElement("button");
   closeBtn.className = "toast__close";
@@ -8880,7 +9676,13 @@ function renderToast(entry) {
   scheduleToastRemoval(state);
 
   toast.addEventListener("mouseenter", () => pauseToast(state.id));
-  toast.addEventListener("mouseleave", () => resumeToast(state.id));
+  toast.addEventListener("mouseleave", () => {
+    if (!toast.contains(document.activeElement)) resumeToast(state.id);
+  });
+  toast.addEventListener("focusin", () => pauseToast(state.id));
+  toast.addEventListener("focusout", (event) => {
+    if (!toast.contains(event.relatedTarget) && !toast.matches(":hover")) resumeToast(state.id);
+  });
 }
 
 function scheduleToastRemoval(state) {
@@ -9300,6 +10102,7 @@ function setView(nextView) {
   if (["containers", "stacks", "images"].includes(nextView) && !isExperimentalEnabled(nextView)) {
     nextView = "status";
   }
+  if (nextView !== "logs") clearOperationHistorySelection();
   currentView = nextView;
   document.body.dataset.view = nextView;
   updateGlobalSearchContext();
@@ -9452,16 +10255,23 @@ scanBtn.addEventListener("click", async () => {
   const scanTargets = wasSelectiveScan ? Array.from(selectedScanServers) : "all";
   let effectiveTargets = scanTargets;
   let skippedOffline = [];
+  let skippedDuplicates = [];
   if (Array.isArray(scanTargets)) {
-    skippedOffline = scanTargets.filter((key) => String((cachedServerInfo[key] || {}).status || "").toLowerCase() === "offline");
-    effectiveTargets = scanTargets.filter((key) => !skippedOffline.includes(key));
+    const duplicateScopes = new Set(cachedRemotes.filter((server) => server.duplicate_of).map((server) => `remote:${server.name}`));
+    skippedDuplicates = scanTargets.filter((key) => duplicateScopes.has(key));
+    const uniqueTargets = scanTargets.filter((key) => !duplicateScopes.has(key));
+    skippedOffline = uniqueTargets.filter((key) => String((cachedServerInfo[key] || {}).status || "").toLowerCase() === "offline");
+    effectiveTargets = uniqueTargets.filter((key) => !skippedOffline.includes(key));
   }
   applyOptimisticScanState(effectiveTargets, skippedOffline);
   refreshStatus().catch(() => {});
   try {
     if (wasSelectiveScan) {
       if (Array.isArray(effectiveTargets) && effectiveTargets.length === 0) {
-        notify({ type: "warning", message: "All selected servers are offline — scan cancelled." });
+        const message = skippedDuplicates.length > 0
+          ? "Select an online server with a unique agent address to scan."
+          : "All selected servers are offline — scan cancelled.";
+        notify({ type: "warning", message });
         return;
       }
       for (const scope of effectiveTargets) {
@@ -9473,11 +10283,12 @@ scanBtn.addEventListener("click", async () => {
     }
     if (wasSelectiveScan) {
       const scannedCount = Array.isArray(effectiveTargets) ? effectiveTargets.length : 0;
-      const skippedCount = Array.isArray(skippedOffline) ? skippedOffline.length : 0;
-      const msg = skippedCount > 0
-        ? `Check updates finished (${scannedCount} scanned, ${skippedCount} skipped offline)`
-        : `Check updates finished (${scannedCount} scanned)`;
-      notify({ type: skippedCount > 0 ? "warning" : "success", message: msg });
+      const outcomes = [`${scannedCount} scanned`];
+      if (skippedOffline.length > 0) outcomes.push(`${skippedOffline.length} offline`);
+      if (skippedDuplicates.length > 0) {
+        outcomes.push(`${skippedDuplicates.length} ${skippedDuplicates.length === 1 ? "duplicate" : "duplicates"} skipped`);
+      }
+      notify({ type: outcomes.length > 1 ? "warning" : "success", message: `Check updates finished (${outcomes.join(", ")})` });
     } else {
       notify({ type: "info", message: "Check updates started — waiting for all servers." });
     }
@@ -9508,6 +10319,7 @@ refreshLogsBtn.addEventListener("click", async () => {
   }
 });
 clearLogsBtn.addEventListener("click", async () => {
+  if (isOperationHistoryMode(logsLevelMode)) return;
   try {
     await fetchJSON("/api/logs", { method: "DELETE" });
     await refreshLogs();
@@ -9704,6 +10516,7 @@ if (remoteModalSave) {
         name: remoteModalNameInput ? remoteModalNameInput.value.trim() : "",
         socket: remoteModalHostInput ? remoteModalHostInput.value.trim() : "/var/run/docker.sock",
         public_ip: remoteModalPublicIPInput ? remoteModalPublicIPInput.value.trim() : "",
+        original_name: editingLocalServer?.name || "",
       };
       if (editingLocalServer && editingLocalServer.maintenance) {
         payload.maintenance = true;
@@ -9714,6 +10527,7 @@ if (remoteModalSave) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        followRenamedServer("local", payload.original_name, payload.name);
         closeRemoteModal();
         await refreshServers();
         await refreshStatus();
@@ -9731,6 +10545,7 @@ if (remoteModalSave) {
       ),
       token: remoteModalTokenInput ? remoteModalTokenInput.value.trim() : "",
       public_ip: remoteModalPublicIPInput ? remoteModalPublicIPInput.value.trim() : "",
+      original_name: editingRemoteServer?.name || "",
     };
     if (editingRemoteServer && editingRemoteServer.maintenance) {
       payload.maintenance = true;
@@ -9741,6 +10556,7 @@ if (remoteModalSave) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      followRenamedServer("remote", payload.original_name, payload.name);
       closeRemoteModal();
       await refreshServers();
       await refreshStatus();
@@ -9868,29 +10684,40 @@ if (stackModalClose) {
   });
 }
 
-if (stackViewSplitBtn) stackViewSplitBtn.addEventListener("click", () => setStackEditorView("split"));
-if (stackViewComposeBtn) stackViewComposeBtn.addEventListener("click", () => setStackEditorView("compose"));
-if (stackViewEnvBtn) stackViewEnvBtn.addEventListener("click", () => setStackEditorView("env"));
+stackViewSplitBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "split" ? stackEditorLastFile : "split");
+});
+stackComposeExpandBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "compose" ? "split" : "compose");
+});
+stackEnvExpandBtn?.addEventListener("click", () => {
+  setStackEditorView(stackEditorView === "env" ? "split" : "env");
+});
 if (stackComposeWrapBtn) stackComposeWrapBtn.addEventListener("click", () => toggleEditorWrap(composeEditor, stackComposeWrapBtn));
 if (stackEnvWrapBtn) stackEnvWrapBtn.addEventListener("click", () => toggleEditorWrap(envEditor, stackEnvWrapBtn));
-if (stackEnvDeleteBtn) {
-  stackEnvDeleteBtn.addEventListener("click", () => {
-    if (stackEnvDeletePending) {
-      stackEnvDeletePending = false;
-      stackEnvDeleteConfirming = false;
-    } else if (stackEnvDeleteConfirming) {
-      stackEnvDeletePending = true;
-      stackEnvDeleteConfirming = false;
-    } else {
-      stackEnvDeleteConfirming = true;
-    }
-    updateStackEnvDeleteButton();
+stackEnvDeleteBtn?.addEventListener("click", () => {
+  stackEnvDeletePending = stackEnvDeleteConfirming;
+  stackEnvDeleteConfirming = !stackEnvDeletePending;
+  updateStackEnvDeleteButton();
+  if (stackEnvDeletePending) {
+    stackEnvUndo?.focus();
     if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
-  });
-}
+  }
+});
+stackEnvDeleteBtn?.addEventListener("blur", () => {
+  stackEnvDeleteConfirming = false;
+  updateStackEnvDeleteButton();
+});
+stackEnvUndo?.addEventListener("click", () => {
+  stackEnvDeletePending = false;
+  updateStackEnvDeleteButton();
+  stackEnvDeleteBtn?.focus();
+  if (composeEditor && typeof composeEditor.forceLint === "function") composeEditor.forceLint();
+});
 if (stackComposeInput) {
   stackComposeInput.addEventListener("input", () => {
     clearStackModalError();
+    updateStackApplyIcons();
   });
 }
 if (stackEnvInput) {
@@ -9899,6 +10726,16 @@ if (stackEnvInput) {
     if (stackEnvDeletePending) stackEnvDeletePending = false;
     stackEnvDeleteConfirming = false;
     updateStackEnvDeleteButton();
+  });
+}
+
+for (const icon of [stackComposeApplyStatus, stackEnvApplyStatus]) {
+  icon?.addEventListener("focus", () => {
+    tooltipTarget = icon;
+    showTooltip(icon);
+  });
+  icon?.addEventListener("blur", () => {
+    if (tooltipTarget === icon) hideTooltip();
   });
 }
 
@@ -9987,6 +10824,7 @@ async function init() {
   }
   await bootstrapPinGuard();
   await waitForPinUnlock();
+  resumeStackJobs();
 
   if (sidebarSearch) {
     sidebarSearch.addEventListener("input", (event) => {
@@ -10801,6 +11639,9 @@ async function init() {
   updateContainersResourcesViewButtons();
   setView("status");
   setScanningUI(false);
+  operationHistoryNavigationReady = true;
+  window.addEventListener("hashchange", showOperationHistoryFromLocation);
+  showOperationHistoryFromLocation();
   await refreshConfig();
   await refreshServers();
   initServerStream();
@@ -10820,3 +11661,18 @@ async function init() {
 init().catch((err) => {
   statusEl.textContent = `Error: ${err.message}`;
 });
+
+stackKeepCompose?.addEventListener("click", () => toggleStackHistory(stackKeepCompose));
+stackKeepEnv?.addEventListener("click", () => toggleStackHistory(stackKeepEnv));
+stackRestoreCompose?.addEventListener("click", () => loadPreviousStackFile("compose"));
+stackRestoreEnv?.addEventListener("click", () => loadPreviousStackFile("env"));
+
+for (const button of [stackRestoreCompose, stackRestoreEnv]) {
+  button?.addEventListener("focus", () => {
+    tooltipTarget = button;
+    showTooltip(button);
+  });
+  button?.addEventListener("blur", () => {
+    if (tooltipTarget === button) hideTooltip();
+  });
+}

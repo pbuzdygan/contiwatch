@@ -352,7 +352,9 @@ func (s *Server) broadcastServerInfo(entry serverInfoSnapshot) {
 }
 
 func (s *Server) broadcastScanResult(result dockerwatcher.ScanResult) {
-	payload, err := json.Marshal(result)
+	results := []dockerwatcher.ScanResult{result}
+	s.addUpdateHistoryLinks(results)
+	payload, err := json.Marshal(results[0])
 	if err != nil {
 		return
 	}
@@ -415,7 +417,9 @@ func (s *Server) handleServersStream(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	s.refreshServerInfoCache(cfg)
 	s.sendStreamEvent(w, "server_info_snapshot", s.serverInfoSnapshot(cfg))
-	s.sendStreamEvent(w, "scan_snapshot", s.buildAggregateResults(cfg))
+	results := s.buildAggregateResults(cfg)
+	s.addUpdateHistoryLinks(results)
+	s.sendStreamEvent(w, "scan_snapshot", results)
 	flusher.Flush()
 
 	keepAlive := time.NewTicker(20 * time.Second)
@@ -480,7 +484,7 @@ func (s *Server) buildAggregateResults(cfg config.Config) []dockerwatcher.ScanRe
 
 	for _, local := range cfg.LocalServers {
 		key := scanKey(true, local.Name)
-		if existing, ok := byKey[key]; ok {
+		if existing, ok := byKey[key]; ok && (existing.ServerURL == "" || existing.ServerURL == local.Socket) {
 			results = append(results, existing)
 			continue
 		}
@@ -495,7 +499,7 @@ func (s *Server) buildAggregateResults(cfg config.Config) []dockerwatcher.ScanRe
 
 	for _, remote := range cfg.RemoteServers {
 		key := scanKey(false, remote.Name)
-		if existing, ok := byKey[key]; ok {
+		if existing, ok := byKey[key]; ok && (existing.ServerURL == "" || existing.ServerURL == remote.URL) {
 			results = append(results, existing)
 			continue
 		}

@@ -52,7 +52,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errors.New("server name required"))
 			return
 		}
-		result, err := s.listLocalContainers(cfg, name)
+		result, err := s.listLocalContainers(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, containersResponse{Scope: "local:" + name, Error: err.Error(), Containers: []dockerwatcher.ContainerInfo{}})
 			return
@@ -71,7 +71,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if serverType == "local" {
-		result, err := s.listLocalContainers(cfg, name)
+		result, err := s.listLocalContainers(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, containersResponse{Scope: scope, Error: err.Error(), Containers: []dockerwatcher.ContainerInfo{}})
 			return
@@ -79,7 +79,7 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, containersResponse{Scope: scope, Containers: result})
 		return
 	}
-	result, err := s.listRemoteContainers(cfg, name)
+	result, err := s.listRemoteContainers(r.Context(), cfg, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, containersResponse{Scope: scope, Error: err.Error(), Containers: []dockerwatcher.ContainerInfo{}})
 		return
@@ -152,12 +152,12 @@ func (s *Server) handleContainerAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, containerActionResponse{Container: updated})
 }
 
-func (s *Server) listLocalContainers(cfg config.Config, name string) ([]dockerwatcher.ContainerInfo, error) {
+func (s *Server) listLocalContainers(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.ContainerInfo, error) {
 	local, ok := findLocalServer(cfg.LocalServers, name)
 	if !ok {
 		return nil, errors.New("local server not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
@@ -167,7 +167,7 @@ func (s *Server) listLocalContainers(cfg config.Config, name string) ([]dockerwa
 	return watcher.Containers(ctx)
 }
 
-func (s *Server) listRemoteContainers(cfg config.Config, name string) ([]dockerwatcher.ContainerInfo, error) {
+func (s *Server) listRemoteContainers(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.ContainerInfo, error) {
 	remote, ok := findRemoteServer(cfg.RemoteServers, name)
 	if !ok {
 		return nil, errors.New("remote server not found")
@@ -176,7 +176,7 @@ func (s *Server) listRemoteContainers(cfg config.Config, name string) ([]dockerw
 		return nil, errors.New("remote url missing")
 	}
 	endpoint := strings.TrimSuffix(remote.URL, "/") + "/api/containers"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

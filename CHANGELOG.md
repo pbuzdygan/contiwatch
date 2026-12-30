@@ -1,5 +1,43 @@
 # Changelog
 
+## v1.4.0
+
+### Bug fixes
+
+- Servers: reject duplicate remote agent addresses, show existing duplicates in Servers, and skip their repeated scans.
+- Servers: editing a name renames the existing server and keeps its saved stacks and agent token.
+- Container views: switching servers cancels the previous server's list request so an offline server cannot hold up the new selection.
+- Container stacks: New stack rejects exact duplicate names. A known offline agent can still have its saved files edited, and Compose actions are rejected before submission.
+
+- Updates: report a container update as successful only after Docker confirms the expected image and running or stopped state.
+- Updates: record local automatic update failures on the affected container, matching remote scans. A missing response to an ordinary remote update is reported as unconfirmed.
+
+### Improvements
+
+- Updates: show failed and unconfirmed attempts in the container details. Recent outcomes are available in the existing Events buffer.
+- Discord: include failed manual updates and summarize failed or unconfirmed automatic updates when update-result notifications are enabled. Reports identify the server, container, and operation stage when known.
+- Container stacks: show the current Compose stage in the editor and in notifications for actions started from the stack list. Redeploy distinguishes image pulling from service startup, and failures identify the last stage when available. Older agents continue to report the overall job state.
+- Container stacks: remote jobs capture Compose and `.env` when submitted. Local actions protect their existing project files from concurrent saves until completion, preserving relative paths and service environment file references.
+- Stack editor: frame each file editor and its save status together, provide direct icon buttons for line wrapping, version history, and loading the previous version, and put the two-step `.env` removal button in the file toolbar. Pending removal can be undone before Save.
+- Container stacks: resume watching a background job after refreshing the same tab. If the controller no longer has the job, report the outcome as unconfirmed.
+- Container stacks: recover an acknowledged remote job after a controller restart by checking the original agent job ID. A lost agent job is reported as unconfirmed.
+- Container stacks: when the agent supports deduplication, retry a lost submission acknowledgement with the same job ID without running Compose twice. Older agents keep the existing submission path.
+- Container stacks: defer agent self-updates while Compose actions are running and reject new actions while an agent self-update is underway.
+- Container stacks: use the Compose project name to find containers and reject new stack names that map to an existing project on the selected server. Block actions on existing conflicting entries.
+- Stack editor: recover an interrupted save after a controller restart. Compose actions use the restored pair of Compose and `.env` files.
+- Stack editor: use one toolbar icon for split view and a width icon in each file header to focus that file or restore the split view.
+
+### New features
+
+- Updates: show a Failed section with affected containers and reasons in server details.
+- Events: open the matching Stack history entry from Details in stack notifications.
+- Events: add a Stack history filter with stack operation results and stages. Retain up to 1,000 operations for 30 days across controller restarts.
+- Events: retain container update attempts for 30 days or up to 1,000 entries. In Updates → server details, use History to open a container's latest retained update.
+- Updates: switch between Servers and a fleet-wide Queue with pending, held and skipped updates, recent outcomes, and stale scan observations.
+
+- Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.
+- Stack editor: show an apply status icon beside each file name. A newer Compose or `.env` version saved during a remote job stays pending after that job succeeds.
+
 ## v1.3.6
 
 ### Bug fixes

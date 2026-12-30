@@ -56,7 +56,7 @@ func (s *Server) handleVolumes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errors.New("server name required"))
 			return
 		}
-		result, err := s.listLocalVolumes(cfg, name)
+		result, err := s.listLocalVolumes(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, volumesResponse{Scope: "local:" + name, Error: err.Error(), Volumes: []dockerwatcher.VolumeInfo{}})
 			return
@@ -75,7 +75,7 @@ func (s *Server) handleVolumes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if serverType == "local" {
-		result, err := s.listLocalVolumes(cfg, name)
+		result, err := s.listLocalVolumes(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, volumesResponse{Scope: scope, Error: err.Error(), Volumes: []dockerwatcher.VolumeInfo{}})
 			return
@@ -83,7 +83,7 @@ func (s *Server) handleVolumes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, volumesResponse{Scope: scope, Volumes: result})
 		return
 	}
-	result, err := s.listRemoteVolumes(cfg, name)
+	result, err := s.listRemoteVolumes(r.Context(), cfg, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, volumesResponse{Scope: scope, Error: err.Error(), Volumes: []dockerwatcher.VolumeInfo{}})
 		return
@@ -218,12 +218,12 @@ func (s *Server) handleVolumesPrune(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, volumePruneResponse{Deleted: deleted, ReclaimedBytes: reclaimed})
 }
 
-func (s *Server) listLocalVolumes(cfg config.Config, name string) ([]dockerwatcher.VolumeInfo, error) {
+func (s *Server) listLocalVolumes(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.VolumeInfo, error) {
 	local, ok := findLocalServer(cfg.LocalServers, name)
 	if !ok {
 		return nil, errors.New("local server not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
@@ -233,7 +233,7 @@ func (s *Server) listLocalVolumes(cfg config.Config, name string) ([]dockerwatch
 	return watcher.ListVolumes(ctx)
 }
 
-func (s *Server) listRemoteVolumes(cfg config.Config, name string) ([]dockerwatcher.VolumeInfo, error) {
+func (s *Server) listRemoteVolumes(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.VolumeInfo, error) {
 	remote, ok := findRemoteServer(cfg.RemoteServers, name)
 	if !ok {
 		return nil, errors.New("remote server not found")
@@ -242,7 +242,7 @@ func (s *Server) listRemoteVolumes(cfg config.Config, name string) ([]dockerwatc
 		return nil, errors.New("remote url missing")
 	}
 	endpoint := strings.TrimSuffix(remote.URL, "/") + "/api/volumes"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

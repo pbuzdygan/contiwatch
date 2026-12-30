@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -71,8 +72,17 @@ type Server struct {
 	version               string
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
+	stackOperationHistory *operationHistory
+	agentCompose          agentComposeGate
+	stackJobStateDir      string
+	stackFilesInUse       sync.Map
+	stackActionsInUse     sync.Map
+	stackEditorMu         sync.RWMutex
+	serverConfigMu        sync.Mutex
 	streamMu              sync.Mutex
 	activeStreams         int
+
+	updateOperationHistory *operationHistory
 
 	serverInfoMu      sync.RWMutex
 	serverInfo        map[string]serverInfoSnapshot
@@ -156,6 +166,18 @@ func New(store *config.Store, watcher *dockerwatcher.Watcher, agentMode bool, ag
 		stackJobs:           newStackJobManager(),
 	}
 	s.routes()
+	if !agentMode && statePath != "" {
+		s.stackOperationHistory, err = openOperationHistory(path.Join(path.Dir(statePath), "stack_history.json"))
+		if err != nil {
+			s.addLog("warn", "Unable to open stack operation history")
+		}
+		s.updateOperationHistory, err = openOperationHistory(path.Join(path.Dir(statePath), "update_history.json"))
+		if err != nil {
+			s.addLog("warn", "Unable to open update operation history")
+		}
+		s.stackJobStateDir = path.Join(path.Dir(statePath), "stack_jobs")
+		s.restoreRemoteStackJobs(store.Get())
+	}
 	s.loadScanState()
 	s.startServerInfoMonitor()
 	s.startReleaseCheckMonitor()
@@ -331,6 +353,7 @@ type configResponse struct {
 func sanitizeConfigForResponse(cfg config.Config) configResponse {
 	webhookConfigured := strings.TrimSpace(cfg.DiscordWebhookURL) != ""
 	cfg.DiscordWebhookURL = ""
+	cfg.StackStorageKeys = nil
 	return configResponse{
 		Config:                   cfg,
 		RemoteServers:            sanitizeRemoteServersForResponse(cfg.RemoteServers),
@@ -345,10 +368,12 @@ type remoteServerResponse struct {
 	TokenConfigured bool   `json:"token_configured"`
 	PublicIP        string `json:"public_ip,omitempty"`
 	Maintenance     bool   `json:"maintenance"`
+	DuplicateOf     string `json:"duplicate_of,omitempty"`
 }
 
 func sanitizeRemoteServersForResponse(items []config.RemoteServer) []remoteServerResponse {
 	out := make([]remoteServerResponse, 0, len(items))
+	duplicates := remoteServerDuplicates(items)
 	for _, item := range items {
 		out = append(out, remoteServerResponse{
 			Name:            item.Name,
@@ -356,6 +381,7 @@ func sanitizeRemoteServersForResponse(items []config.RemoteServer) []remoteServe
 			TokenConfigured: strings.TrimSpace(item.Token) != "",
 			PublicIP:        item.PublicIP,
 			Maintenance:     item.Maintenance,
+			DuplicateOf:     duplicates[item.Name],
 		})
 	}
 	return out
@@ -405,6 +431,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/stacks/validate", s.handleStackValidate)
 	s.mux.HandleFunc("/api/stacks/action", s.handleStackAction)
 	s.mux.HandleFunc("/api/stacks/jobs", s.handleStackJobs)
+	s.mux.HandleFunc(stackJobSubmissionPath, s.handleStackJobSubmission)
 	s.mux.HandleFunc("/api/stacks/jobs/extend", s.handleStackJobExtend)
 	s.mux.HandleFunc("/api/self-update", s.handleSelfUpdate)
 	s.mux.HandleFunc("/api/logs", s.handleLogs)
@@ -682,14 +709,19 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		cfg := s.store.Get()
 		writeJSON(w, http.StatusOK, sanitizeRemoteServersForResponse(cfg.RemoteServers))
 	case http.MethodPost:
-		var payload config.RemoteServer
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		var request struct {
+			config.RemoteServer
+			OriginalName string `json:"original_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		payload := request.RemoteServer
 		payload.Name = strings.TrimSpace(payload.Name)
 		payload.URL = strings.TrimSpace(payload.URL)
 		payload.PublicIP = strings.TrimSpace(payload.PublicIP)
+		payload.Token = strings.TrimSpace(payload.Token)
 		if payload.Name == "" || payload.URL == "" {
 			writeError(w, http.StatusBadRequest, errors.New("name and url required"))
 			return
@@ -698,27 +730,49 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		s.serverConfigMu.Lock()
+		defer s.serverConfigMu.Unlock()
 		cfg := s.store.Get()
-		existing, hasExisting := findRemoteServer(cfg.RemoteServers, payload.Name)
-		payload.Token = strings.TrimSpace(payload.Token)
-		if payload.Token == "" && hasExisting {
+		if localNameExists(cfg.LocalServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by local server"))
+			return
+		}
+		original := strings.TrimSpace(request.OriginalName)
+		lookup := payload.Name
+		if original != "" {
+			lookup = original
+		}
+		existing, found := findRemoteServer(cfg.RemoteServers, lookup)
+		if original != "" && !found {
+			writeError(w, http.StatusNotFound, errors.New("remote server to edit was not found"))
+			return
+		}
+		if found && !strings.EqualFold(existing.Name, payload.Name) && remoteNameExists(cfg.RemoteServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by remote server"))
+			return
+		}
+		if duplicate := findRemoteEndpointConflict(cfg.RemoteServers, payload, existing, found); duplicate != "" {
+			writeError(w, http.StatusConflict, fmt.Errorf("agent address is already used by server %q", duplicate))
+			return
+		}
+		if found && payload.Token == "" {
 			payload.Token = existing.Token
 		}
-		if localNameExists(cfg.LocalServers, payload.Name) {
-			writeError(w, http.StatusBadRequest, errors.New("name already used by local server"))
+		keys, err := serverStackStorageChange(cfg, existing.Name, payload.Name, listStacksOnDisk)
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
 			return
 		}
 		updated, err := s.store.Update(func(cfg *config.Config) {
-			cfg.RemoteServers = upsertServer(cfg.RemoteServers, payload)
+			cfg.RemoteServers = replaceNamedServer(cfg.RemoteServers, existing.Name, payload, func(server config.RemoteServer) string { return server.Name })
+			cfg.StackStorageKeys = keys
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		s.refreshServerInfoCache(updated)
-		if remote, ok := findRemoteServer(updated.RemoteServers, payload.Name); ok {
-			go s.syncRemotePolicies(updated, []config.RemoteServer{remote})
-		}
+		go s.syncRemotePolicies(updated, []config.RemoteServer{payload})
 		writeJSON(w, http.StatusOK, sanitizeRemoteServersForResponse(updated.RemoteServers))
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -731,22 +785,50 @@ func (s *Server) handleLocals(w http.ResponseWriter, r *http.Request) {
 		cfg := s.store.Get()
 		writeJSON(w, http.StatusOK, cfg.LocalServers)
 	case http.MethodPost:
-		var payload config.LocalServer
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		var request struct {
+			config.LocalServer
+			OriginalName string `json:"original_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		payload := request.LocalServer
+		payload.Name = strings.TrimSpace(payload.Name)
+		payload.Socket = strings.TrimSpace(payload.Socket)
 		if payload.Name == "" || payload.Socket == "" {
 			writeError(w, http.StatusBadRequest, errors.New("name and socket required"))
 			return
 		}
+		s.serverConfigMu.Lock()
+		defer s.serverConfigMu.Unlock()
 		cfg := s.store.Get()
 		if remoteNameExists(cfg.RemoteServers, payload.Name) {
-			writeError(w, http.StatusBadRequest, errors.New("name already used by remote server"))
+			writeError(w, http.StatusConflict, errors.New("name already used by remote server"))
+			return
+		}
+		original := strings.TrimSpace(request.OriginalName)
+		lookup := payload.Name
+		if original != "" {
+			lookup = original
+		}
+		existing, found := findLocalServer(cfg.LocalServers, lookup)
+		if original != "" && !found {
+			writeError(w, http.StatusNotFound, errors.New("local server to edit was not found"))
+			return
+		}
+		if found && !strings.EqualFold(existing.Name, payload.Name) && localNameExists(cfg.LocalServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by local server"))
+			return
+		}
+		keys, err := serverStackStorageChange(cfg, existing.Name, payload.Name, listStacksOnDisk)
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
 			return
 		}
 		updated, err := s.store.Update(func(cfg *config.Config) {
-			cfg.LocalServers = upsertLocal(cfg.LocalServers, payload)
+			cfg.LocalServers = replaceNamedServer(cfg.LocalServers, existing.Name, payload, func(server config.LocalServer) string { return server.Name })
+			cfg.StackStorageKeys = keys
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -769,6 +851,8 @@ func (s *Server) handleLocalByName(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("server name required"))
 		return
 	}
+	s.serverConfigMu.Lock()
+	defer s.serverConfigMu.Unlock()
 	updated, err := s.store.Update(func(cfg *config.Config) {
 		cfg.LocalServers = removeLocal(cfg.LocalServers, name)
 	})
@@ -790,6 +874,8 @@ func (s *Server) handleServerByName(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("server name required"))
 		return
 	}
+	s.serverConfigMu.Lock()
+	defer s.serverConfigMu.Unlock()
 	updated, err := s.store.Update(func(cfg *config.Config) {
 		cfg.RemoteServers = removeServer(cfg.RemoteServers, name)
 	})
@@ -850,6 +936,24 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("kind")
+	if kind == "stack-history" || kind == "update-history" {
+		history, label := s.stackOperationHistory, "stack"
+		if kind == "update-history" {
+			history, label = s.updateOperationHistory, "update"
+		}
+		switch {
+		case s.agentMode:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method != http.MethodGet:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case history == nil:
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("%s history unavailable", label))
+		default:
+			writeJSON(w, http.StatusOK, history.list())
+		}
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		s.logMu.RLock()
@@ -922,6 +1026,14 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := strings.TrimSpace(r.URL.Query().Get("server"))
 	cfg := s.store.Get()
+	if name, ok := strings.CutPrefix(scope, "remote:"); ok {
+		if remote, found := findRemoteServer(cfg.RemoteServers, name); found {
+			if primary := remoteServerDuplicates(cfg.RemoteServers)[remote.Name]; primary != "" {
+				writeError(w, http.StatusConflict, duplicateRemoteScanError(primary))
+				return
+			}
+		}
+	}
 	s.resetScanStates(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.scanMutex.Lock()
@@ -988,7 +1100,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			s.scanMutex.Unlock()
 		}()
 		s.addLog("info", fmt.Sprintf("local scan started: %s", local.Name))
-		result, err := s.scanLocalServer(ctx, cfg, local, true)
+		result, err := s.scanLocalServer(ctx, cfg, local)
 		if err != nil {
 			if ctx.Err() != nil {
 				s.setScanState(true, local.Name, scanStateCancelled)
@@ -1156,14 +1268,17 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 
 	var result dockerwatcher.UpdateResult
 	var err error
+	var history *operationHistoryEntry
 	if dockerwatcher.IsSelfContainer(containerID) {
 		if !s.agentMode {
 			writeError(w, http.StatusBadRequest, errors.New("self update is only supported in agent mode"))
 			return
 		}
-		if err := s.watcher.TriggerSelfUpdateWithLogs(updateCtx, containerID, func(level, message string) {
-			s.addLog(level, fmt.Sprintf("self-update helper: %s", message))
-		}); err != nil {
+		if err := s.scheduleAgentSelfUpdate(updateCtx, containerID); err != nil {
+			if isAgentSelfUpdateConflict(err) {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
 			s.addLog("error", fmt.Sprintf("self update failed: %s: %v", containerID, err))
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -1190,29 +1305,38 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, errors.New("server in maintenance"))
 			return
 		}
+		target := s.updateHistoryTarget(true, serverName, containerID)
+		history = s.beginUpdateHistory(scanKey(false, serverName), "manual", target)
 		if selfUpdate {
 			result, err = s.updateRemoteSelfUpdate(updateCtx, remote, containerID)
 		} else {
 			result, err = s.updateRemoteContainer(updateCtx, remote, containerID, cfg.PruneDanglingImages)
 		}
 		if err != nil {
-			if isRemoteUpdateDisconnect(err) {
-				msg := "update triggered; agent restarting"
-				if selfUpdate {
-					msg = "self update scheduled; agent restarting"
-				}
+			if selfUpdate && isAgentSelfUpdateConflict(err) {
+				s.finishUpdateHistory(history, result, err)
+				writeError(w, http.StatusConflict, err)
+				return
+			}
+			if selfUpdate && isRemoteUpdateDisconnect(err) {
 				result = dockerwatcher.UpdateResult{
 					ID:      containerID,
 					Name:    shortID(containerID),
 					Updated: false,
-					Message: msg,
+					Message: "self update scheduled; agent restarting",
 				}
 				s.addLog("warn", fmt.Sprintf("update connection closed: %s (agent restarting)", containerID))
 			} else {
-				s.addLog("error", fmt.Sprintf("update failed: %s: %v", containerID, err))
+				s.finishUpdateHistory(history, result, err)
+				s.reportManualUpdateFailure(cfg, serverName, "remote", containerID, err)
 				writeError(w, http.StatusBadGateway, err)
 				return
 			}
+		}
+		if history != nil && isAgentRestartUpdate(result) {
+			// The HTTP response still returns immediately while the agent restarts.
+			go s.confirmUpdateHistory(context.Background(), history, remote, target)
+			history = nil
 		}
 	} else {
 		localServer, ok := findLocalServer(cfg.LocalServers, serverName)
@@ -1224,20 +1348,25 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, errors.New("server in maintenance"))
 			return
 		}
-		watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(localServer.Socket))
-		if err != nil {
-			s.addLog("error", fmt.Sprintf("update failed: %s: %v", containerID, err))
+		history = s.beginUpdateHistory(scanKey(true, serverName), "manual", s.updateHistoryTarget(false, serverName, containerID))
+		watcher, watchErr := dockerwatcher.NewWithHost(dockerHostFromSocket(localServer.Socket))
+		if watchErr != nil {
+			err = watchErr
+			s.finishUpdateHistory(history, result, err)
+			s.reportManualUpdateFailure(cfg, serverName, "local", containerID, err)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		defer watcher.Close()
 		result, err = watcher.UpdateContainer(updateCtx, containerID, cfg)
 		if err != nil {
-			s.addLog("error", fmt.Sprintf("update failed: %s: %v", containerID, err))
+			s.finishUpdateHistory(history, result, err)
+			s.reportManualUpdateFailure(cfg, serverName, "local", containerID, err)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
+	s.finishUpdateHistory(history, result, nil)
 	serverLabel := serverName
 	if serverLabel == "" {
 		serverLabel = "local"
@@ -1264,6 +1393,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 	s.lastScanMutex.Lock()
 	for i := range s.lastScan.Containers {
 		if s.lastScan.Containers[i].ID == containerID {
+			s.lastScan.Containers = slices.Clone(s.lastScan.Containers)
 			updateScanContainerStatus(&s.lastScan.Containers[i], result)
 			break
 		}
@@ -1274,6 +1404,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 		}
 		for j := range s.lastScans[i].Containers {
 			if s.lastScans[i].Containers[j].ID == containerID {
+				s.lastScans[i].Containers = slices.Clone(s.lastScans[i].Containers)
 				updateScanContainerStatus(&s.lastScans[i].Containers[j], result)
 				break
 			}
@@ -1330,9 +1461,11 @@ func (s *Server) handleSelfUpdate(w http.ResponseWriter, r *http.Request) {
 
 	updateCtx, cancel := context.WithTimeout(context.Background(), remoteUpdateTimeout)
 	defer cancel()
-	if err := s.watcher.TriggerSelfUpdateWithLogs(updateCtx, containerID, func(level, message string) {
-		s.addLog(level, fmt.Sprintf("self-update helper: %s", message))
-	}); err != nil {
+	if err := s.scheduleAgentSelfUpdate(updateCtx, containerID); err != nil {
+		if isAgentSelfUpdateConflict(err) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
 		s.addLog("error", fmt.Sprintf("self update failed: %v", err))
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -1343,7 +1476,9 @@ func (s *Server) handleSelfUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAggregate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
-	writeJSON(w, http.StatusOK, s.buildAggregateResults(cfg))
+	results := s.buildAggregateResults(cfg)
+	s.addUpdateHistoryLinks(results)
+	writeJSON(w, http.StatusOK, results)
 }
 
 var errScanInProgress = errors.New("scan already in progress")
@@ -1400,7 +1535,7 @@ func (s *Server) runScan(ctx context.Context) (dockerwatcher.ScanResult, error) 
 			}
 			s.addLog("info", fmt.Sprintf("local scan started: %s", local.Name))
 			s.setScanState(true, local.Name, scanStateScanning)
-			result, err := s.scanLocalServer(ctx, cfg, local, true)
+			result, err := s.scanLocalServer(ctx, cfg, local)
 			if err != nil {
 				if ctx.Err() != nil {
 					s.setScanState(true, local.Name, scanStateCancelled)
@@ -1450,26 +1585,46 @@ func (s *Server) runScan(ctx context.Context) (dockerwatcher.ScanResult, error) 
 		}
 	}
 
-	// Preserve last local scan for /api/status and aggregate.
-	if len(results) > 0 {
-		result := results[0]
-		s.lastScanMutex.Lock()
-		s.lastScan = result
-		s.lastScans = results
-		s.lastScanMutex.Unlock()
-		s.saveScanState()
-	} else {
-		s.lastScanMutex.Lock()
-		s.lastScan = dockerwatcher.ScanResult{}
-		s.lastScans = nil
-		s.lastScanMutex.Unlock()
-		s.saveScanState()
-	}
-
+	s.storeLocalScanBatch(results)
+	s.saveScanState()
 	if len(results) == 0 {
 		return dockerwatcher.ScanResult{}, nil
 	}
 	return results[0], nil
+}
+
+func (s *Server) storeLocalScanBatch(results []dockerwatcher.ScanResult) {
+	s.lastScanMutex.Lock()
+	defer s.lastScanMutex.Unlock()
+
+	previousLocals := make(map[string]dockerwatcher.ScanResult)
+	merged := make([]dockerwatcher.ScanResult, 0, len(results)+len(s.lastScans))
+	for _, scan := range s.lastScans {
+		if scan.Local {
+			previousLocals[scan.ServerName] = scan
+		} else {
+			merged = append(merged, scan)
+		}
+	}
+	for i, result := range results {
+		results[i] = preserveScanObservation(result, previousLocals[result.ServerName])
+	}
+	s.lastScans = append(merged, results...)
+	s.lastScan = dockerwatcher.ScanResult{}
+	if len(results) != 0 {
+		s.lastScan = results[0]
+	}
+}
+
+// A failed scan with no container observations still reports its error while
+// retaining the last observation time and containers for the same endpoint.
+func preserveScanObservation(next, previous dockerwatcher.ScanResult) dockerwatcher.ScanResult {
+	incomplete := next.Error != "" && (next.Containers == nil || strings.HasPrefix(next.Error, "scan cancelled"))
+	if incomplete && previous.Containers != nil && next.ServerURL == previous.ServerURL {
+		next.CheckedAt = previous.CheckedAt
+		next.Containers = previous.Containers
+	}
+	return next
 }
 
 func (s *Server) updateLastScans(result dockerwatcher.ScanResult) {
@@ -1478,6 +1633,7 @@ func (s *Server) updateLastScans(result dockerwatcher.ScanResult) {
 	updated := false
 	for i := range s.lastScans {
 		if s.lastScans[i].ServerName == result.ServerName && s.lastScans[i].Local == result.Local {
+			result = preserveScanObservation(result, s.lastScans[i])
 			s.lastScans[i] = result
 			updated = true
 			break
@@ -1494,18 +1650,13 @@ func (s *Server) updateLastScans(result dockerwatcher.ScanResult) {
 	s.broadcastScanResult(result)
 }
 
-func (s *Server) scanLocalServer(ctx context.Context, cfg config.Config, local config.LocalServer, scanOnly bool) (dockerwatcher.ScanResult, error) {
+func (s *Server) scanLocalServer(ctx context.Context, cfg config.Config, local config.LocalServer) (dockerwatcher.ScanResult, error) {
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
 		return dockerwatcher.ScanResult{}, err
 	}
 	defer watcher.Close()
-	var result dockerwatcher.ScanResult
-	if scanOnly {
-		result, err = watcher.ScanNoUpdate(ctx, cfg)
-	} else {
-		result, err = watcher.Scan(ctx, cfg)
-	}
+	result, err := watcher.Scan(ctx, cfg)
 	if err != nil {
 		return dockerwatcher.ScanResult{}, err
 	}
@@ -1658,7 +1809,7 @@ func (s *Server) updateRemoteContainer(ctx context.Context, remote config.Remote
 	client := newAgentHTTPClient(remoteUpdateTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		return dockerwatcher.UpdateResult{}, err
+		return dockerwatcher.UpdateResult{}, fmt.Errorf("update result unconfirmed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1672,7 +1823,7 @@ func (s *Server) updateRemoteContainer(ctx context.Context, remote config.Remote
 	}
 	var result dockerwatcher.UpdateResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return dockerwatcher.UpdateResult{}, err
+		return dockerwatcher.UpdateResult{}, fmt.Errorf("update result unconfirmed: %w", err)
 	}
 	return result, nil
 }
@@ -1700,6 +1851,14 @@ func (s *Server) updateRemoteSelfUpdate(ctx context.Context, remote config.Remot
 			Error string `json:"error"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&payload); err == nil && payload.Error != "" {
+			if resp.StatusCode == http.StatusConflict {
+				switch payload.Error {
+				case errAgentComposeBusy.Error():
+					return dockerwatcher.UpdateResult{}, errAgentComposeBusy
+				case errAgentSelfUpdating.Error():
+					return dockerwatcher.UpdateResult{}, errAgentSelfUpdating
+				}
+			}
 			return dockerwatcher.UpdateResult{}, errors.New(payload.Error)
 		}
 		return dockerwatcher.UpdateResult{}, fmt.Errorf("status %d", resp.StatusCode)
@@ -1722,6 +1881,7 @@ func (s *Server) triggerRemoteScans(ctx context.Context, remotes []config.Remote
 	successCount := 0
 	failCount := 0
 	cancelledCount := 0
+	duplicates := remoteServerDuplicates(remotes)
 	for i, remote := range remotes {
 		if ctx.Err() != nil {
 			for _, remaining := range remotes[i:] {
@@ -1729,6 +1889,11 @@ func (s *Server) triggerRemoteScans(ctx context.Context, remotes []config.Remote
 				cancelledCount++
 			}
 			break
+		}
+		if primary := duplicates[remote.Name]; primary != "" {
+			s.setScanState(false, remote.Name, scanStateIdle)
+			s.addLog("info", fmt.Sprintf("remote scan skipped for %s: %v", remote.Name, duplicateRemoteScanError(primary)))
+			continue
 		}
 		if remote.Maintenance {
 			s.addLog("info", fmt.Sprintf("remote scan skipped (maintenance): %s", remote.Name))
@@ -1881,7 +2046,20 @@ func (s *Server) sendScanNotification(cfg config.Config, result dockerwatcher.Sc
 	notifyUpdates := cfg.DiscordNotifyOnUpdateDetected != nil && *cfg.DiscordNotifyOnUpdateDetected
 	notifyUpdated := cfg.DiscordNotifyOnContainerUpdated != nil && *cfg.DiscordNotifyOnContainerUpdated
 	summary := s.buildScanSummary(result)
-	if (!notifyUpdates || summary.detected == 0) && (!notifyUpdated || summary.updated == 0) {
+	const maxFailureDetails = 8
+	var updateFailures []string
+	failureCount := 0
+	if notifyUpdated {
+		for _, entry := range result.Containers {
+			if strings.HasPrefix(entry.Error, "update failed: ") {
+				failureCount++
+				if len(updateFailures) < maxFailureDetails {
+					updateFailures = append(updateFailures, updateTargetLabel(entry.Name)+": "+updateFailureReason(entry.Error))
+				}
+			}
+		}
+	}
+	if (!notifyUpdates || summary.detected == 0) && (!notifyUpdated || (summary.updated == 0 && len(updateFailures) == 0)) {
 		return
 	}
 	serverLabel := result.ServerName
@@ -1914,6 +2092,12 @@ func (s *Server) sendScanNotification(cfg config.Config, result dockerwatcher.Sc
 		lines = append(lines, fmt.Sprintf("Failed: %d", summary.failed))
 	}
 	description := strings.Join(lines, "\n")
+	if len(updateFailures) > 0 {
+		description += "\n\nUpdate failures or unconfirmed results:\n- " + strings.Join(updateFailures, "\n- ")
+		if failureCount > len(updateFailures) {
+			description += fmt.Sprintf("\n… and %d more", failureCount-len(updateFailures))
+		}
+	}
 	if notifyUpdates && summary.remaining > 0 {
 		description += "\n\nContainers still outdated:\n- " + strings.Join(summary.remainingNames, "\n- ")
 	}
@@ -1921,7 +2105,12 @@ func (s *Server) sendScanNotification(cfg config.Config, result dockerwatcher.Sc
 		description += "\n\nContainers updated:\n- " + strings.Join(summary.updatedNames, "\n- ")
 	}
 	const discordBlue = 0x3498DB
-	_ = s.discord.SendEmbedWithLogo("Contiwatch updates", description, discordBlue)
+	if runes := []rune(description); len(runes) > 4000 {
+		description = string(runes[:3999]) + "…"
+	}
+	if err := s.discord.SendEmbedWithLogo("Contiwatch updates", description, discordBlue); err != nil {
+		s.addLog("warn", "Discord update notification could not be delivered")
+	}
 }
 
 func (s *Server) sendUpdateNotification(cfg config.Config, serverName string, result dockerwatcher.UpdateResult) {
@@ -1937,16 +2126,14 @@ func (s *Server) sendUpdateNotification(cfg config.Config, serverName string, re
 	} else if result.Message != "" {
 		status = result.Message
 	}
-	description := fmt.Sprintf(
-		"Server: %s\nContainer: %s\nResult: %s\nPrevious state: %s\nCurrent state: %s",
-		serverName,
-		result.Name,
-		status,
-		result.PreviousState,
-		result.CurrentState,
-	)
+	description := fmt.Sprintf("Server: %s\nContainer: %s\nResult: %s", serverName, result.Name, status)
+	if result.PreviousState != "" && result.CurrentState != "" {
+		description += fmt.Sprintf("\nPrevious state: %s\nCurrent state: %s", result.PreviousState, result.CurrentState)
+	}
 	const discordBlue = 0x3498DB
-	_ = s.discord.SendEmbedWithLogo("Contiwatch updates", description, discordBlue)
+	if err := s.discord.SendEmbedWithLogo("Contiwatch updates", description, discordBlue); err != nil {
+		s.addLog("warn", "Discord update notification could not be delivered")
+	}
 }
 
 func (s *Server) logUpdateResult(cfg config.Config, serverLabel, serverScope string, result dockerwatcher.UpdateResult, isRemote bool, notifyDiscord bool) {
@@ -2003,6 +2190,7 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 		if ctx.Err() != nil {
 			return updatedCount, ctx.Err()
 		}
+		history := s.beginUpdateHistory(scanKey(false, remote.Name), scanUpdateTrigger(ctx), container)
 		var updateResult dockerwatcher.UpdateResult
 		var err error
 		isAgentTarget := isRemoteAgentUpdateTarget(container)
@@ -2021,13 +2209,14 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 				}
 				s.addLog("warn", fmt.Sprintf("update connection closed: %s (agent restarting)", container.ID))
 			} else {
-				s.addLog("error", fmt.Sprintf("update failed: %s: %v", container.ID, err))
+				s.addLog("error", fmt.Sprintf("update failed for %s on %s (remote): %s", updateTargetLabel(container.Name), updateTargetLabel(remote.Name), updateFailureReason(err.Error())))
+				s.finishUpdateHistory(history, updateResult, err)
 				markScanResultUpdateError(result, container.ID, err)
 				continue
 			}
 		}
 		if isAgentRestartUpdate(updateResult) {
-			refreshed, waitErr := s.waitForRemoteUpdateConfirmation(ctx, remote, container)
+			refreshed, waitErr := s.confirmUpdateHistory(ctx, history, remote, container)
 			if waitErr != nil {
 				return updatedCount, waitErr
 			}
@@ -2036,6 +2225,7 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 			s.addLog("info", fmt.Sprintf("remote self update confirmed: %s on %s", container.Name, remote.Name))
 			continue
 		}
+		s.finishUpdateHistory(history, updateResult, nil)
 		s.logUpdateResult(cfg, remote.Name, "remote", updateResult, true, false)
 		updateScanResultContainer(result, container.ID, updateResult)
 		if updateResult.Updated {
@@ -2062,6 +2252,7 @@ func markScanResultUpdateError(result *dockerwatcher.ScanResult, containerID str
 	}
 	for i := range result.Containers {
 		if result.Containers[i].ID == containerID {
+			result.Containers[i].Updated = false
 			result.Containers[i].Error = "update failed: " + updateErr.Error()
 			result.Containers[i].LastChecked = time.Now()
 			return
@@ -2084,10 +2275,7 @@ func (s *Server) waitForRemoteUpdateConfirmation(ctx context.Context, remote con
 		refreshed, err := fetchRemoteScanStatus(waitCtx, remote)
 		if err == nil {
 			for _, container := range refreshed.Containers {
-				if container.Name != target.Name && container.ID != target.ID {
-					continue
-				}
-				if container.Updated && !container.UpdateAvailable {
+				if remoteUpdateConfirmed(container, target) {
 					return refreshed, nil
 				}
 			}
@@ -2194,6 +2382,10 @@ func (s *Server) autoUpdateLocal(ctx context.Context, cfg config.Config, local c
 	}
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
+		for _, target := range targets {
+			history := s.beginUpdateHistory(scanKey(true, local.Name), scanUpdateTrigger(ctx), target)
+			s.finishUpdateHistory(history, dockerwatcher.UpdateResult{}, err)
+		}
 		return result, 0, err
 	}
 	defer watcher.Close()
@@ -2204,9 +2396,12 @@ func (s *Server) autoUpdateLocal(ctx context.Context, cfg config.Config, local c
 		if ctx.Err() != nil {
 			return result, updatedCount, ctx.Err()
 		}
+		history := s.beginUpdateHistory(scanKey(true, local.Name), scanUpdateTrigger(ctx), container)
 		updateResult, err := watcher.UpdateContainer(ctx, container.ID, cfg)
+		s.finishUpdateHistory(history, updateResult, err)
 		if err != nil {
-			s.addLog("error", fmt.Sprintf("update failed: %s: %v", container.ID, err))
+			s.addLog("error", fmt.Sprintf("update failed for %s on %s (local): %s", updateTargetLabel(container.Name), updateTargetLabel(local.Name), updateFailureReason(err.Error())))
+			markScanResultUpdateError(&result, container.ID, err)
 			continue
 		}
 		s.logUpdateResult(cfg, local.Name, "local", updateResult, false, false)
@@ -2357,16 +2552,6 @@ func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-func upsertServer(servers []config.RemoteServer, input config.RemoteServer) []config.RemoteServer {
-	for i, srv := range servers {
-		if strings.EqualFold(srv.Name, input.Name) {
-			servers[i] = input
-			return servers
-		}
-	}
-	return append(servers, input)
-}
-
 func removeServer(servers []config.RemoteServer, name string) []config.RemoteServer {
 	filtered := make([]config.RemoteServer, 0, len(servers))
 	for _, srv := range servers {
@@ -2375,16 +2560,6 @@ func removeServer(servers []config.RemoteServer, name string) []config.RemoteSer
 		}
 	}
 	return filtered
-}
-
-func upsertLocal(servers []config.LocalServer, input config.LocalServer) []config.LocalServer {
-	for i, srv := range servers {
-		if strings.EqualFold(srv.Name, input.Name) {
-			servers[i] = input
-			return servers
-		}
-	}
-	return append(servers, input)
 }
 
 func removeLocal(servers []config.LocalServer, name string) []config.LocalServer {

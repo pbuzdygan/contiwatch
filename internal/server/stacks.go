@@ -32,6 +32,7 @@ var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 type stackSummary struct {
 	Name              string `json:"name"`
 	Status            string `json:"status"`
+	ProjectConflict   string `json:"project_conflict,omitempty"`
 	ContainersTotal   int    `json:"containers_total"`
 	ContainersRunning int    `json:"containers_running"`
 	ContainersStopped int    `json:"containers_stopped"`
@@ -45,29 +46,39 @@ type stacksResponse struct {
 }
 
 type stackDetailResponse struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	HasEnv     bool   `json:"has_env"`
-	UpdatedAt  string `json:"updated_at"`
+	Scope           string               `json:"scope"`
+	Name            string               `json:"name"`
+	ComposeYml      string               `json:"compose_yaml"`
+	Env             string               `json:"env"`
+	HasEnv          bool                 `json:"has_env"`
+	UpdatedAt       string               `json:"updated_at"`
+	EnvUpdatedAt    string               `json:"env_updated_at,omitempty"`
+	ApplyStatus     string               `json:"apply_status"`
+	FileApplyStatus stackFileApplyStatus `json:"file_apply_status"`
+	History         *stackFileHistory    `json:"history,omitempty"`
+	ProjectConflict string               `json:"project_conflict,omitempty"`
 }
 
 type stackSaveRequest struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	UseEnv     bool   `json:"use_env"`
+	CreateOnly          bool   `json:"create_only,omitempty"`
+	Scope               string `json:"scope"`
+	Name                string `json:"name"`
+	ComposeYml          string `json:"compose_yaml"`
+	Env                 string `json:"env"`
+	UseEnv              bool   `json:"use_env"`
+	KeepPreviousCompose *bool  `json:"keep_previous_compose,omitempty"`
+	KeepPreviousEnv     *bool  `json:"keep_previous_env,omitempty"`
 }
 
 type stackActionRequest struct {
-	Scope      string `json:"scope"`
-	Name       string `json:"name"`
-	Action     string `json:"action"`
-	ComposeYml string `json:"compose_yaml"`
-	Env        string `json:"env"`
-	UseEnv     bool   `json:"use_env"`
+	SubmissionID  string `json:"submission_id,omitempty"`
+	AgentInstance string `json:"agent_instance,omitempty"`
+	Scope         string `json:"scope"`
+	Name          string `json:"name"`
+	Action        string `json:"action"`
+	ComposeYml    string `json:"compose_yaml"`
+	Env           string `json:"env"`
+	UseEnv        bool   `json:"use_env"`
 }
 
 type stackActionResponse struct {
@@ -105,18 +116,29 @@ func (s *Server) handleStacks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	cfg := s.store.Get()
+	storageKey, err := resolveStackStorageKey(cfg, serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	stacks, err := listStacksOnDisk(serverName)
+	stacks, err := listStacksOnDisk(storageKey)
 	if err != nil {
 		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: err.Error(), Stacks: []stackSummary{}})
 		return
 	}
-	cfg := s.store.Get()
-	containers, contErr := s.listContainersByScope(cfg, serverType, serverName)
+	if serverType == "remote" && s.getServerInfoStatus(serverType, serverName) == "offline" {
+		list := buildStackSummaries(stacks, nil)
+		for i := range list {
+			if list[i].ProjectConflict == "" {
+				list[i].Status = "unknown"
+			}
+		}
+		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: "Remote server is offline; saved configuration is available.", Stacks: list})
+		return
+	}
+	containers, contErr := s.listContainersByScope(r.Context(), cfg, serverType, serverName)
 	list := buildStackSummaries(stacks, containers)
 	if contErr != nil {
 		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: contErr.Error(), Stacks: list})
@@ -145,7 +167,8 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	storageKey, err := resolveStackStorageKey(s.store.Get(), serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -158,11 +181,30 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, err := loadStackDetail(serverName, name)
+	root, err := openStackRoot(storageKey, name, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	defer root.Close()
+	s.stackEditorMu.Lock()
+	detail, err := loadStackEditorDetail(root, name)
+	if err == nil {
+		setStackApplyStatus(root, serverType, &detail)
+		var stacks []stackSummary
+		stacks, err = listStacksOnDisk(storageKey)
+		if err == nil {
+			if conflict := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(name)], name, false); conflict != nil {
+				detail.ProjectConflict = conflict.Error()
+			}
+		}
+	}
+	s.stackEditorMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	detail.Scope = scope
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -206,7 +248,8 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("invalid scope"))
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	storageKey, err := resolveStackStorageKey(s.store.Get(), serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -214,15 +257,31 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := saveStackFiles(serverName, payload.Name, payload.ComposeYml, payload.Env, payload.UseEnv); err != nil {
+	release, err := s.reserveStackFiles(storageKey, payload.Name)
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	defer release()
+	if len(payload.ComposeYml) > stackFileLimit || (payload.UseEnv && len(payload.Env) > stackFileLimit) {
+		writeError(w, http.StatusBadRequest, errors.New("stack file exceeds the 4 MiB limit"))
+		return
+	}
+	detail, err := s.saveManagedStack(serverType, storageKey, payload, listStacksOnDisk, openStackRoot)
+	if err != nil {
+		if errors.Is(err, errStackProjectConflict) || errors.Is(err, errStackAlreadyExists) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"name":     payload.Name,
-		"saved_at": time.Now().Format(time.RFC3339),
-		"server":   serverName,
-		"scope":    payload.Scope,
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": payload.Name, "saved_at": time.Now().Format(time.RFC3339),
+		"server": serverName, "scope": payload.Scope,
+		"updated_at": detail.UpdatedAt, "env_updated_at": detail.EnvUpdatedAt, "history": detail.History,
+		"apply_status": detail.ApplyStatus, "file_apply_status": detail.FileApplyStatus,
 	})
 }
 
@@ -267,12 +326,54 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if s.stackTargetOffline(payload) {
+		writeError(w, http.StatusServiceUnavailable, errStackTargetOffline)
+		return
+	}
+
+	cfg := s.store.Get()
+	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail, listStacksOnDisk)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errStackFilesInUse) || errors.Is(err, errStackJobConflict) || errors.Is(err, errStackProjectConflict) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
+		return
+	}
+	defer release()
+
+	if s.agentMode {
+		releaseCompose, err := s.agentCompose.reserveCompose()
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		defer releaseCompose()
+	}
 
 	// Synchronous endpoint kept for controllers older than 1.3.4 that call
 	// agents directly; the UI uses the extendable /api/stacks/jobs flow.
 	ctx, cancel := context.WithTimeout(context.Background(), s.stackActionTimeout(payload))
 	defer cancel()
-	if err := s.executeStackAction(ctx, s.store.Get(), payload, nil); err != nil {
+	var historyJob *stackJob
+	if !s.agentMode && s.stackOperationHistory != nil {
+		if id, err := newStackJobID(); err == nil {
+			historyJob = &stackJob{id: id, name: payload.Name, scope: payload.Scope,
+				action: payload.Action, startedAt: time.Now(), status: stackJobRunning, observe: s.observeStackOperation}
+			s.observeStackOperation(historyJob)
+		}
+	}
+	var executionJob *stackJob
+	if payload.serverType == "local" {
+		executionJob = historyJob
+	}
+	err = s.executeStackAction(ctx, cfg, payload, executionJob)
+	if historyJob != nil {
+		historyJob.finish(err)
+		s.observeStackOperation(historyJob)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -283,8 +384,18 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 // resolved target server (controller mode only).
 type parsedStackActionRequest struct {
 	stackActionRequest
-	serverType string
-	serverName string
+	serverType   string
+	serverName   string
+	storageKey   string
+	remote       config.RemoteServer
+	applyDigests stackFileDigests
+}
+
+func (p parsedStackActionRequest) storedServerName() string {
+	if p.storageKey != "" {
+		return p.storageKey
+	}
+	return p.serverName
 }
 
 // decodeStackActionRequest reads and validates a stack action request body.
@@ -324,9 +435,6 @@ func (s *Server) decodeStackActionRequest(r *http.Request) (parsedStackActionReq
 	if err != nil {
 		return parsedStackActionRequest{}, err
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
-		return parsedStackActionRequest{}, err
-	}
 	return parsedStackActionRequest{stackActionRequest: payload, serverType: serverType, serverName: serverName}, nil
 }
 
@@ -338,6 +446,7 @@ func agentDockerHost(cfg config.Config) string {
 }
 
 func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.ContainerInfo) []stackSummary {
+	projects := stackProjectNames(stacks)
 	grouped := map[string][]dockerwatcher.ContainerInfo{}
 	for _, item := range containers {
 		stack := strings.TrimSpace(item.Stack)
@@ -348,7 +457,14 @@ func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.Conta
 	}
 	result := make([]stackSummary, 0, len(stacks))
 	for _, item := range stacks {
-		list := grouped[item.Name]
+		project := composeProjectName(item.Name)
+		if err := checkStackProjectName(projects[project], item.Name, false); err != nil {
+			item.Status = "project_conflict"
+			item.ProjectConflict = err.Error()
+			result = append(result, item)
+			continue
+		}
+		list := grouped[project]
 		running, stopped := countContainerStates(list)
 		status := deriveStackStatus(list, running, stopped)
 		summary := stackSummary{
@@ -367,11 +483,11 @@ func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.Conta
 	return result
 }
 
-func (s *Server) listContainersByScope(cfg config.Config, serverType, serverName string) ([]dockerwatcher.ContainerInfo, error) {
+func (s *Server) listContainersByScope(ctx context.Context, cfg config.Config, serverType, serverName string) ([]dockerwatcher.ContainerInfo, error) {
 	if serverType == "local" {
-		return s.listLocalContainers(cfg, serverName)
+		return s.listLocalContainers(ctx, cfg, serverName)
 	}
-	return s.listRemoteContainers(cfg, serverName)
+	return s.listRemoteContainers(ctx, cfg, serverName)
 }
 
 func listStacksOnDisk(serverName string) ([]stackSummary, error) {
@@ -394,6 +510,10 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		return nil, err
 	}
 	defer root.Close()
+	return listStacksInRoot(root)
+}
+
+func listStacksInRoot(root *os.Root) ([]stackSummary, error) {
 	directory, err := root.Open(".")
 	if err != nil {
 		return nil, err
@@ -408,8 +528,14 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		if !entry.IsDir() || validateStackSegment(entry.Name(), "stack") != nil {
 			continue
 		}
-		stat, err := root.Stat(filepath.Join(entry.Name(), "docker-compose.yml"))
-		if err != nil || !stat.Mode().IsRegular() {
+		stat, err := root.Lstat(filepath.Join(entry.Name(), "docker-compose.yml"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !stat.Mode().IsRegular() {
 			continue
 		}
 		updatedAt := stat.ModTime()
@@ -419,29 +545,6 @@ func listStacksOnDisk(serverName string) ([]stackSummary, error) {
 		result = append(result, stackSummary{Name: entry.Name(), UpdatedAt: updatedAt.Format(time.RFC3339)})
 	}
 	return result, nil
-}
-
-// buildRemoteStackActionRequest resolves the remote agent and embeds the stored
-// stack files, because agents do not keep stack definitions on their own disk.
-func buildRemoteStackActionRequest(cfg config.Config, serverName string, payload stackActionRequest) (config.RemoteServer, stackActionRequest, error) {
-	remote, ok := findRemoteServer(cfg.RemoteServers, serverName)
-	if !ok {
-		return config.RemoteServer{}, stackActionRequest{}, errors.New("remote server not found")
-	}
-	if remote.URL == "" {
-		return config.RemoteServer{}, stackActionRequest{}, errors.New("remote url missing")
-	}
-	detail, err := loadStackDetail(serverName, payload.Name)
-	if err != nil {
-		return config.RemoteServer{}, stackActionRequest{}, err
-	}
-	return remote, stackActionRequest{
-		Name:       payload.Name,
-		Action:     payload.Action,
-		ComposeYml: detail.ComposeYml,
-		Env:        detail.Env,
-		UseEnv:     detail.HasEnv,
-	}, nil
 }
 
 // postRemoteStackAction runs a stack action through the synchronous agent
@@ -458,12 +561,12 @@ func postRemoteStackAction(ctx context.Context, remote config.RemoteServer, requ
 	return nil
 }
 
-func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, stackName, action, envFile string) error {
-	local, ok := findLocalServer(cfg.LocalServers, serverName)
+func runComposeFromStorage(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, envFile string, job *stackJob) error {
+	local, ok := findLocalServer(cfg.LocalServers, payload.serverName)
 	if !ok {
 		return errors.New("local server not found")
 	}
-	dir := stackDir(serverName, stackName)
+	dir := stackDir(payload.storedServerName(), payload.Name)
 	if _, err := os.Stat(filepath.Join(dir, "docker-compose.yml")); err != nil {
 		return err
 	}
@@ -471,10 +574,10 @@ func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, s
 	if host := dockerHostFromSocket(local.Socket); host != "" {
 		env["DOCKER_HOST"] = host
 	}
-	return runComposeAction(ctx, dir, stackName, action, env, envFile)
+	return runComposeAction(ctx, dir, payload.Name, payload.Action, env, envFile, job)
 }
 
-func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dockerHost string) error {
+func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dockerHost string, job *stackJob) error {
 	tempDir, err := os.MkdirTemp("", "contiwatch-stack-*")
 	if err != nil {
 		return err
@@ -495,24 +598,27 @@ func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dock
 	if dockerHost != "" {
 		env["DOCKER_HOST"] = dockerHost
 	}
-	return runComposeAction(ctx, tempDir, payload.Name, payload.Action, env, envFile)
+	return runComposeAction(ctx, tempDir, payload.Name, payload.Action, env, envFile, job)
 }
 
 // runComposeAction runs a stack action until it completes or ctx ends. The
 // context carries the whole action budget, so redeploy shares one deadline
 // across its pull and up steps.
-func runComposeAction(ctx context.Context, dir, projectName, action string, env map[string]string, envFile string) error {
+func runComposeAction(ctx context.Context, dir, projectName, action string, env map[string]string, envFile string, job *stackJob) error {
 	projectName = composeProjectName(projectName)
 
 	if action == "redeploy" {
+		job.setStage("pull")
 		if err := runComposeSingleAction(ctx, dir, projectName, "pull", env, envFile); err != nil {
 			return fmt.Errorf("compose pull failed: %w", err)
 		}
+		job.setStage("up")
 		if err := runComposeSingleAction(ctx, dir, projectName, "up", env, envFile); err != nil {
 			return fmt.Errorf("compose up failed: %w", err)
 		}
 		return nil
 	}
+	job.setStage(action)
 	return runComposeSingleAction(ctx, dir, projectName, action, env, envFile)
 }
 

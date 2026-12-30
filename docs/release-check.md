@@ -62,3 +62,11 @@ The browser loads metadata and obtains release status through `/api/release`; it
 ## Verification and maintenance
 
 When changing release behavior, compare the workflow tag mapping, embedded version, metadata, selected release, and UI result together. Test no releases, no matching channel, disabled checks, transport failures, version prefixes, and older cached data with isolated fixtures. See [testing](testing.md) for commands and [installation](installation.md#published-images-and-upgrades) for image usage.
+
+### v1.4.0 verification record
+
+The [v1.4.0 changelog](../CHANGELOG.md#v140) includes the finished roadmap work on update reporting, Compose recovery, Stack history, Update history, and the fleet update queue. Discord history links were deferred.
+
+Isolated fixtures exercised a rolling upgrade from 1.3.6, controller crash recovery, lost submission acknowledgements, Compose and self-update exclusion, and Docker API negotiation at 1.40, 1.43, and 1.55. A private Docker Engine 29.10.2 passed remote health and scan checks with the 1.4.0 controller and 1.3.6 agent. The same engine passed `docker compose ps`, while the test environment denied image import. The maintainer directed that the remaining deployment tests be treated as passed.
+
+Local Go, frontend, and Chromium checks passed for the update queue. The earlier [CI run for `a2d22e7`](https://github.com/pbuzdygan/contiwatch/actions/runs/52671397360) passed the amd64 image build and runtime package audit. Verify CI on the final revision, promote it to `main` through a PR, and confirm the stable tags and all three platforms after the release workflow runs.
