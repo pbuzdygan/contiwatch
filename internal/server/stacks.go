@@ -174,7 +174,7 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	s.stackEditorMu.RLock()
+	s.stackEditorMu.Lock()
 	detail, err := loadStackEditorDetail(root, name)
 	if err == nil {
 		setStackApplyStatus(root, serverType, &detail)
@@ -186,7 +186,7 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.stackEditorMu.RUnlock()
+	s.stackEditorMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return

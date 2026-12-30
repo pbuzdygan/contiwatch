@@ -66,7 +66,9 @@ Keep scans read-only. Report the operation stage and outcome in Updates, Discord
 
 **Compose project names.** Match container labels using the project name passed to Compose and reject new stored names that map to the same project on one configured server. Existing aliases remain readable and block Compose actions. Stable identities across server renames or multiple entries pointing to the same Docker daemon remain separate work.
 
-Cover interrupted two-file saves. The browser resumes job status after reload in the same tab using the job ID and target metadata. Broader operation history and deep links remain open. Use target and operation identifiers in links without embedding credentials or file contents.
+**Interrupted stack saves.** Save a private rollback record before replacing the Compose and optional `.env` files. Restore the previous pair and file history before the next editor load, save, or stack action.
+
+The browser resumes job status after reload in the same tab using the job ID and target metadata. Broader operation history and deep links remain open. Use target and operation identifiers in links without embedding credentials or file contents.
 
 **Exit criteria.** A concurrent save cannot change the inputs for a job that already accepted a revision. Refresh opens the same operation. Retrying an uncertain submission cannot launch a duplicate. New and old agents display supported progress accurately. Remote disconnection and controller restart produce an explicit outcome or a recoverable record. [Stack jobs](../../internal/server/stack_jobs.go) · [Stack job tests](../../internal/server/stack_jobs_test.go) · [Accepted authentication ADR](../../docs/ADR/ADR-001-controller-authentication-boundaries.md)
 

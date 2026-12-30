@@ -88,6 +88,9 @@ func loadStackDetailFromRoot(root *os.Root, stackName string) (stackDetailRespon
 	if err := root.Chmod(".", 0o700); err != nil {
 		return stackDetailResponse{}, err
 	}
+	if err := recoverStackSave(root); err != nil {
+		return stackDetailResponse{}, err
+	}
 	content, err := readStackFile(root, "docker-compose.yml")
 	if err != nil {
 		return stackDetailResponse{}, err
@@ -125,7 +128,10 @@ func replacePrivateStackFile(root *os.Root, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	temporary := ".contiwatch-stack-" + token + ".tmp"
+	return replacePrivateStackFileWithTemp(root, name, ".contiwatch-stack-"+token+".tmp", data)
+}
+
+func replacePrivateStackFileWithTemp(root *os.Root, name, temporary string, data []byte) error {
 	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -220,35 +226,32 @@ func (s *Server) prepareStackActionFiles(cfg config.Config, payload parsedStackA
 	if err != nil {
 		return payload, nil, err
 	}
-	if payload.serverType == "local" {
-		if appliesStackConfiguration(payload.Action) {
-			snapshot, err := load(payload.serverName, payload.Name)
-			if err != nil {
-				release()
-				return payload, nil, err
-			}
-			payload.applyDigests = stackConfigurationFileDigests(snapshot)
+	if payload.serverType == "remote" {
+		remote, ok := findRemoteServer(cfg.RemoteServers, payload.serverName)
+		if !ok || remote.URL == "" {
+			release()
+			return payload, nil, errors.New("remote server is not configured")
 		}
-		return payload, release, nil
+		payload.remote = remote
 	}
-
-	remote, ok := findRemoteServer(cfg.RemoteServers, payload.serverName)
-	if !ok || remote.URL == "" {
-		release()
-		return payload, nil, errors.New("remote server is not configured")
-	}
+	// Reading can roll back an interrupted save, even for actions that do not
+	// record an applied configuration. Serialize recovery with editor reads.
+	s.stackEditorMu.Lock()
 	snapshot, err := load(payload.serverName, payload.Name)
+	s.stackEditorMu.Unlock()
 	if err != nil {
 		release()
 		return payload, nil, err
 	}
-	payload.remote = remote
-	payload.ComposeYml = snapshot.ComposeYml
-	payload.Env = snapshot.Env
-	payload.UseEnv = snapshot.HasEnv
 	if appliesStackConfiguration(payload.Action) {
 		payload.applyDigests = stackConfigurationFileDigests(snapshot)
 	}
+	if payload.serverType == "local" {
+		return payload, release, nil
+	}
+	payload.ComposeYml = snapshot.ComposeYml
+	payload.Env = snapshot.Env
+	payload.UseEnv = snapshot.HasEnv
 	if payload.Action == "rm" {
 		// Successful removal also deletes the stored project.
 		return payload, release, nil

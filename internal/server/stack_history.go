@@ -70,22 +70,18 @@ func readStackVersion(root *os.Root, name string) (stackFileVersion, error) {
 	return stackFileVersion{Content: string(data), Present: err == nil}, err
 }
 
-func writeStackVersion(root *os.Root, name string, version stackFileVersion) error {
-	if version.Present {
-		return writePrivateFileInRoot(root, name, []byte(version.Content))
-	}
-	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // saveStackEditorFiles is called with the project reserved against other
 // Contiwatch saves and actions. Publish history only after active files succeed.
 func saveStackEditorFiles(root *os.Root, payload stackSaveRequest) (stackDetailResponse, error) {
 	var result stackDetailResponse
 	if err := root.Chmod(".", 0o700); err != nil {
 		return result, err
+	}
+	if err := recoverStackSave(root); err != nil {
+		return result, err
+	}
+	if len(payload.ComposeYml) > stackFileLimit || (payload.UseEnv && len(payload.Env) > stackFileLimit) {
+		return result, errors.New("stack file exceeds the 4 MiB limit")
 	}
 	oldCompose, err := readStackVersion(root, "docker-compose.yml")
 	if err != nil {
@@ -125,27 +121,29 @@ func saveStackEditorFiles(root *os.Root, payload stackSaveRequest) (stackDetailR
 
 	composeChanged := oldCompose != compose
 	envChanged := oldEnv != env
-	if composeChanged {
-		if err := writeStackVersion(root, "docker-compose.yml", compose); err != nil {
+	historyChanged := history != originalHistory
+	if composeChanged || envChanged || historyChanged {
+		if err := beginStackSave(root, composeChanged, envChanged, historyChanged); err != nil {
 			return result, err
+		}
+	}
+	if composeChanged {
+		if err := writeStackSaveFile(root, "docker-compose.yml", []byte(compose.Content), true); err != nil {
+			return result, errors.Join(err, recoverStackSave(root))
 		}
 	}
 	if envChanged {
-		if err := writeStackVersion(root, ".env", env); err != nil {
-			if composeChanged {
-				err = errors.Join(err, writeStackVersion(root, "docker-compose.yml", oldCompose))
-			}
-			return result, err
+		if err := writeStackSaveFile(root, ".env", []byte(env.Content), env.Present); err != nil {
+			return result, errors.Join(err, recoverStackSave(root))
 		}
 	}
-	if history != originalHistory {
+	if historyChanged {
 		if err := publishStackHistory(root, history); err != nil {
-			if envChanged {
-				err = errors.Join(err, writeStackVersion(root, ".env", oldEnv))
-			}
-			if composeChanged {
-				err = errors.Join(err, writeStackVersion(root, "docker-compose.yml", oldCompose))
-			}
+			return result, errors.Join(err, recoverStackSave(root))
+		}
+	}
+	if composeChanged || envChanged || historyChanged {
+		if err := finishStackSave(root); err != nil {
 			return result, err
 		}
 	}
@@ -157,14 +155,14 @@ func saveStackEditorFiles(root *os.Root, payload stackSaveRequest) (stackDetailR
 
 func publishStackHistory(root *os.Root, history stackFileHistory) error {
 	if !history.KeepCompose && !history.KeepEnv {
-		if err := root.Remove(stackHistoryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return nil
+		return writeStackSaveFile(root, stackHistoryFile, nil, false)
 	}
 	data, err := json.Marshal(history)
 	if err != nil {
 		return err
 	}
-	return replacePrivateStackFile(root, stackHistoryFile, data)
+	if len(data) > stackHistoryLimit {
+		return errors.New("stack history exceeds its storage limit")
+	}
+	return writeStackSaveFile(root, stackHistoryFile, data, true)
 }

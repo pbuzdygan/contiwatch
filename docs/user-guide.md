@@ -24,6 +24,8 @@ Settings → Menu visibility controls access to container management views and o
 
 The stack editor stores `docker-compose.yml` and an optional `.env` independently. The `.env` file is passed to Docker Compose for `${VARIABLE}` interpolation and placed next to the Compose file for local and remote operations.
 
+If the controller stops before a save completes, the next editor load, save, or Compose action restores the previous pair of files and any affected file history. An interrupted first save can be retried. Compose actions are blocked if recovery cannot finish.
+
 Contiwatch uses the same Compose project name when running actions and counting the project's containers. Stack names such as `Media` and `media` map to the same project on one configured server, so the second name cannot be created there. If both entries already exist, Contiwatch shows a project conflict and blocks Compose actions for both. You can still open and edit their saved files. The same project name can be used on separate servers.
 
 The editor does not add or remove service-level `env_file` entries. Add `env_file: .env` to a service only when all values should also be injected into its container environment. It is not required for Compose interpolation. Removing `.env` is an explicit, confirmed editor action.
