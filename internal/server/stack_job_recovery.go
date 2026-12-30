@@ -22,6 +22,7 @@ type remoteStackJobRecord struct {
 	StorageKey string `json:",omitempty"`
 	Name       string
 	Action     string
+	Stage      string `json:",omitempty"`
 	Target     [sha256.Size]byte
 	Digests    stackFileDigests
 	StartedAt  time.Time
@@ -74,6 +75,11 @@ func (s *Server) finishRemoteStackRecord(job *stackJob, err error) {
 	}
 	record := *job.recovery
 	record.FinishedAt = time.Now()
+	job.mu.Lock()
+	if isValidStackAction(job.stage) {
+		record.Stage = job.stage
+	}
+	job.mu.Unlock()
 	switch {
 	case err == nil:
 		record.Status = stackJobSucceeded
@@ -162,7 +168,7 @@ func (s *Server) restoreFinishedRemoteStackJob(record remoteStackJobRecord) {
 	deadline.Stop()
 	job := &stackJob{
 		id: record.ID, name: record.Name, action: record.Action, scope: "remote:" + record.Server,
-		startedAt: record.StartedAt, finishedAt: record.FinishedAt, deadline: deadline, status: record.Status,
+		startedAt: record.StartedAt, finishedAt: record.FinishedAt, deadline: deadline, status: record.Status, stage: record.Stage,
 	}
 	switch record.Status {
 	case stackJobSucceeded:
@@ -175,6 +181,7 @@ func (s *Server) restoreFinishedRemoteStackJob(record remoteStackJobRecord) {
 	s.stackJobs.mu.Lock()
 	s.stackJobs.jobs[job.id] = job
 	s.stackJobs.mu.Unlock()
+	s.observeStackOperation(job)
 }
 
 func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteStackJobRecord) {
@@ -220,7 +227,7 @@ func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteSt
 	scope := "remote:" + remote.Name
 	record.Server, record.StorageKey = remote.Name, storageKey
 	spec := stackJobSpec{key: key, scope: scope, name: record.Name,
-		action: record.Action, timeout: remoteStackActionTimeout(record.Action)}
+		action: record.Action, timeout: remoteStackActionTimeout(record.Action), observe: s.observeStackOperation}
 	payload := parsedStackActionRequest{
 		stackActionRequest: stackActionRequest{Name: record.Name, Action: record.Action, Scope: scope},
 		serverName:         remote.Name, storageKey: storageKey, serverType: "remote", remote: remote, applyDigests: record.Digests,

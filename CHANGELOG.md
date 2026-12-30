@@ -4,6 +4,7 @@
 
 ### Bug fixes
 
+- Servers: reject duplicate remote agent addresses, show existing duplicates in Servers, and skip their repeated scans.
 - Servers: editing a name renames the existing server and keeps its saved stacks and agent token.
 - Container views: switching servers cancels the previous server's list request so an offline server cannot hold up the new selection.
 - Container stacks: New stack rejects exact duplicate names. A known offline agent can still have its saved files edited, and Compose actions are rejected before submission.
@@ -27,6 +28,8 @@
 - Stack editor: use one toolbar icon for split view and a width icon in each file header to focus that file or restore the split view.
 
 ### New features
+
+- Events: add a Stack history filter with stack operation results and stages. Retain up to 1,000 operations for 30 days across controller restarts.
 
 - Container stacks: opt in to keeping one previous saved version of Compose, `.env`, or both. The editor shows each file's save time and can load a previous version as an editable draft. Turn off a file's history and save to remove its retained copy.
 - Stack editor: show an apply status icon beside each file name. A newer Compose or `.env` version saved during a remote job stays pending after that job succeeds.

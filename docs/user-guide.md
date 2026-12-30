@@ -70,6 +70,12 @@ After a controller restart it queries the original job using the configured agen
 
 About 90 seconds before the limit, a warning offers an Extend button that adds 10 minutes. Without extension, the action stops when its timeout expires. Remote extension requires agent version `1.3.4` or newer; older agents fall back to synchronous execution without extension. See the [stack API](api.md#stacks).
 
+In **Events**, select **Stack history** in the filter menu to see stack operations on all configured targets. Each entry shows its time, server, stack, action, result, and last reported Compose stage. History survives controller restarts and retains the latest 1,000 operations within 30 days. Clear log applies to ordinary Events.
+
+## Duplicate agent addresses
+
+Contiwatch rejects duplicate agent addresses when adding a remote server or changing its address. Existing duplicates remain visible in Servers along with their saved stacks. The first configured entry owns the scan and its maintenance setting. All-server and scheduled scans skip subsequent entries for that address.
+
 ## Server health check
 
 The Servers view provides an on-demand health check for local Docker daemons and remote Contiwatch agents. It reports Docker Engine/API versions, OS/architecture, CPU and memory capacity, container state and health counts, and Docker disk usage for images, containers, volumes, and build cache. Storage results include potentially reclaimable amounts reported by Docker.

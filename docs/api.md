@@ -42,7 +42,7 @@ Controller resource requests select a server with `scope=local:{name}` or `scope
 | GET | `/api/servers/health?scope=local:{name}` | On-demand Docker health/storage summary; controller also supports `remote:{name}`. |
 | POST | `/api/status/refresh` | Pull last scan snapshots from online agents and update the stream. |
 
-Send `original_name` when editing a local or remote server to rename the existing entry and retain access to its saved stacks. A blank token in a remote edit preserves the existing token.
+Send `original_name` when editing a local or remote server to rename the existing entry and retain access to its saved stacks. A blank token in a remote edit preserves the existing token. Creating a remote entry or changing its URL returns `409` for a duplicate agent address. Existing duplicates include `duplicate_of` with the primary server name. A scan explicitly targeting a duplicate returns `409`.
 
 ## Scheduler
 
@@ -139,6 +139,9 @@ Stack detail and save responses include an overall `apply_status` and `file_appl
 | Method | Route | Contract |
 | --- | --- | --- |
 | GET, POST, DELETE | `/api/logs` | Read, append, or clear application event logs. |
+| GET | `/api/logs?kind=stack-history` | Controller-only history of stack operations with scope, name, action, result, last reported stage, and timestamps. Retains the latest 1,000 operations within 30 days. |
 | POST | `/api/notifications/test` | Body `webhook_url`; validates an official Discord HTTPS webhook URL and sends a test independently of saved notification settings. |
 
 Application event logs are separate from container log WebSockets. See [Discord notification scenarios](discord-webhook.md).
+
+Clearing application events leaves stack history intact. A stack operation that was running when the controller stopped is shown as unconfirmed until a recovered job reports a result.

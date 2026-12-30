@@ -128,6 +128,7 @@ type stackJob struct {
 	remoteIDKnown    func(string)
 	recovery         *remoteStackJobRecord
 	submissionDigest *[32]byte
+	observe          func(*stackJob)
 
 	mu           sync.Mutex
 	status       stackJobStatus
@@ -168,8 +169,12 @@ func (j *stackJob) setStage(stage string) {
 		return
 	}
 	j.mu.Lock()
+	changed := stage != j.stage
 	j.stage = stage
 	j.mu.Unlock()
+	if changed && stage != "" && j.observe != nil {
+		j.observe(j)
+	}
 }
 
 func (j *stackJob) running() bool {
@@ -236,6 +241,7 @@ type stackJobSpec struct {
 	timeout          time.Duration
 	submissionDigest *[32]byte
 	reserve          func() (func(), error)
+	observe          func(*stackJob)
 }
 
 // stackJobManager runs stack actions in the background so that slow hosts are
@@ -297,13 +303,20 @@ func (m *stackJobManager) startWithID(id string, startedAt time.Time, spec stack
 		status:           stackJobRunning,
 		extendable:       true,
 		submissionDigest: spec.submissionDigest,
+		observe:          spec.observe,
 	}
 	m.jobs[id] = job
 	go func() {
 		defer release()
+		if spec.observe != nil {
+			spec.observe(job)
+		}
 		err := run(ctx, job)
 		deadline.Stop()
 		job.finish(err)
+		if spec.observe != nil {
+			spec.observe(job)
+		}
 	}()
 	return job, nil
 }
@@ -400,6 +413,8 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, ide
 	}
 	if s.agentMode {
 		spec.reserve = s.agentCompose.reserveCompose
+	} else {
+		spec.observe = s.observeStackOperation
 	}
 	run := func(ctx context.Context, job *stackJob) error {
 		defer release()

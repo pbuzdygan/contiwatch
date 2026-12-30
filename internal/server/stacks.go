@@ -356,7 +356,24 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 	// agents directly; the UI uses the extendable /api/stacks/jobs flow.
 	ctx, cancel := context.WithTimeout(context.Background(), s.stackActionTimeout(payload))
 	defer cancel()
-	if err := s.executeStackAction(ctx, cfg, payload, nil); err != nil {
+	var historyJob *stackJob
+	if !s.agentMode && s.stackOperationHistory != nil {
+		if id, err := newStackJobID(); err == nil {
+			historyJob = &stackJob{id: id, name: payload.Name, scope: payload.Scope,
+				action: payload.Action, startedAt: time.Now(), status: stackJobRunning, observe: s.observeStackOperation}
+			s.observeStackOperation(historyJob)
+		}
+	}
+	var executionJob *stackJob
+	if payload.serverType == "local" {
+		executionJob = historyJob
+	}
+	err = s.executeStackAction(ctx, cfg, payload, executionJob)
+	if historyJob != nil {
+		historyJob.finish(err)
+		s.observeStackOperation(historyJob)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}

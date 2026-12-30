@@ -71,6 +71,7 @@ type Server struct {
 	version               string
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
+	stackOperationHistory *stackOperationHistory
 	agentCompose          agentComposeGate
 	stackJobStateDir      string
 	stackFilesInUse       sync.Map
@@ -163,6 +164,10 @@ func New(store *config.Store, watcher *dockerwatcher.Watcher, agentMode bool, ag
 	}
 	s.routes()
 	if !agentMode && statePath != "" {
+		s.stackOperationHistory, err = openStackOperationHistory(path.Join(path.Dir(statePath), "stack_history.json"))
+		if err != nil {
+			s.addLog("warn", "Unable to open stack operation history")
+		}
 		s.stackJobStateDir = path.Join(path.Dir(statePath), "stack_jobs")
 		s.restoreRemoteStackJobs(store.Get())
 	}
@@ -356,10 +361,12 @@ type remoteServerResponse struct {
 	TokenConfigured bool   `json:"token_configured"`
 	PublicIP        string `json:"public_ip,omitempty"`
 	Maintenance     bool   `json:"maintenance"`
+	DuplicateOf     string `json:"duplicate_of,omitempty"`
 }
 
 func sanitizeRemoteServersForResponse(items []config.RemoteServer) []remoteServerResponse {
 	out := make([]remoteServerResponse, 0, len(items))
+	duplicates := remoteServerDuplicates(items)
 	for _, item := range items {
 		out = append(out, remoteServerResponse{
 			Name:            item.Name,
@@ -367,6 +374,7 @@ func sanitizeRemoteServersForResponse(items []config.RemoteServer) []remoteServe
 			TokenConfigured: strings.TrimSpace(item.Token) != "",
 			PublicIP:        item.PublicIP,
 			Maintenance:     item.Maintenance,
+			DuplicateOf:     duplicates[item.Name],
 		})
 	}
 	return out
@@ -736,6 +744,10 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, errors.New("name already used by remote server"))
 			return
 		}
+		if duplicate := findRemoteEndpointConflict(cfg.RemoteServers, payload, existing, found); duplicate != "" {
+			writeError(w, http.StatusConflict, fmt.Errorf("agent address is already used by server %q", duplicate))
+			return
+		}
 		if found && payload.Token == "" {
 			payload.Token = existing.Token
 		}
@@ -917,6 +929,19 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("kind") == "stack-history" {
+		switch {
+		case s.agentMode:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method != http.MethodGet:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case s.stackOperationHistory == nil:
+			writeError(w, http.StatusServiceUnavailable, errors.New("stack history unavailable"))
+		default:
+			writeJSON(w, http.StatusOK, s.stackOperationHistory.list())
+		}
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		s.logMu.RLock()
@@ -989,6 +1014,14 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := strings.TrimSpace(r.URL.Query().Get("server"))
 	cfg := s.store.Get()
+	if name, ok := strings.CutPrefix(scope, "remote:"); ok {
+		if remote, found := findRemoteServer(cfg.RemoteServers, name); found {
+			if primary := remoteServerDuplicates(cfg.RemoteServers)[remote.Name]; primary != "" {
+				writeError(w, http.StatusConflict, duplicateRemoteScanError(primary))
+				return
+			}
+		}
+	}
 	s.resetScanStates(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.scanMutex.Lock()
@@ -1796,6 +1829,7 @@ func (s *Server) triggerRemoteScans(ctx context.Context, remotes []config.Remote
 	successCount := 0
 	failCount := 0
 	cancelledCount := 0
+	duplicates := remoteServerDuplicates(remotes)
 	for i, remote := range remotes {
 		if ctx.Err() != nil {
 			for _, remaining := range remotes[i:] {
@@ -1803,6 +1837,11 @@ func (s *Server) triggerRemoteScans(ctx context.Context, remotes []config.Remote
 				cancelledCount++
 			}
 			break
+		}
+		if primary := duplicates[remote.Name]; primary != "" {
+			s.setScanState(false, remote.Name, scanStateIdle)
+			s.addLog("info", fmt.Sprintf("remote scan skipped for %s: %v", remote.Name, duplicateRemoteScanError(primary)))
+			continue
 		}
 		if remote.Maintenance {
 			s.addLog("info", fmt.Sprintf("remote scan skipped (maintenance): %s", remote.Name))

@@ -337,6 +337,7 @@ let checkingDebounceTimersByServerKey = {};
 let pendingSelfUpdates = {};
 let pendingSelfUpdateTimers = {};
 let logsLevelMode = "all";
+let logsRefreshRequest = 0;
 let containersSelectedScope = "";
 let containersSortMode = "name:asc";
 let stacksSortMode = "name:asc";
@@ -2870,6 +2871,12 @@ function buildServersNameRow(item, statusLabel) {
   typeWrap.appendChild(typeIcon);
 
   row.append(nameIconWrap, nameEl, typeWrap);
+  if (item.server.duplicate_of) {
+    const duplicate = document.createElement("span");
+    duplicate.className = "server-status-pill server-status-maintenance";
+    duplicate.textContent = `Duplicate of ${item.server.duplicate_of}`;
+    row.appendChild(duplicate);
+  }
   return row;
 }
 
@@ -3441,12 +3448,15 @@ function getLogsLevelLabel(mode) {
       return "Warn";
     case "error":
       return "Error";
+    case "stack-history":
+      return "Stack history";
     default:
       return "All";
   }
 }
 
 function renderLogsLevelButton(mode) {
+  clearLogsBtn?.classList.toggle("hidden", mode === "stack-history");
   if (!logsLevelBtn) return;
   const content = logsLevelBtn.querySelector(".logs-level-btn-content");
   if (!content) return;
@@ -3477,6 +3487,7 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     { value: "info", label: "Info" },
     { value: "warn", label: "Warn" },
     { value: "error", label: "Error" },
+    { value: "stack-history", label: "Stack history" },
   ];
   logsLevelMenu.innerHTML = "";
   options.forEach((option) => {
@@ -8860,14 +8871,37 @@ async function refreshReleaseStatus() {
   maybeNotifyReleaseUpdate(release);
 }
 
+function formatStackHistoryEntry(entry) {
+  const actions = {
+    up: "Compose up", down: "Compose down", pull: "Compose pull", redeploy: "Redeploy",
+    restart: "Restart stack", start: "Start stack", stop: "Stop stack", kill: "Kill stack", rm: "Remove stack",
+  };
+  const outcomes = {
+    running: ["info", "In progress"], succeeded: ["info", "Succeeded"],
+    failed: ["error", "Failed"], unconfirmed: ["warn", "Result unconfirmed"],
+  };
+  const [level, outcome] = Object.hasOwn(outcomes, entry.status) ? outcomes[entry.status] : outcomes.unconfirmed;
+  const action = Object.hasOwn(actions, entry.action) ? actions[entry.action] : "Stack action";
+  const stage = stackJobStageLabel(entry);
+  return {
+    timestamp: entry.started_at,
+    level,
+    message: [entry.scope, entry.name, action, outcome, stage].filter(Boolean).join(" · "),
+  };
+}
+
 async function refreshLogs() {
   if (!logsListEl) return;
   if (viewLogsEl.classList.contains("hidden")) return;
+  const request = ++logsRefreshRequest;
+  const level = logsLevelMode || "all";
+  const history = level === "stack-history";
   try {
-    const logs = await fetchJSON("/api/logs");
-    const level = logsLevelMode || "all";
+    const logs = await fetchJSON(history ? "/api/logs?kind=stack-history" : "/api/logs");
+    if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     const list = Array.isArray(logs) ? logs : [];
-    const filtered = level === "all" ? list : list.filter((entry) => entry.level === level);
+    const filtered = history ? list.map(formatStackHistoryEntry)
+      : level === "all" ? list : list.filter((entry) => entry.level === level);
     filtered.sort((a, b) => {
       if (typeof a.seq === "number" && typeof b.seq === "number") {
         return b.seq - a.seq;
@@ -8877,7 +8911,7 @@ async function refreshLogs() {
     logsListEl.innerHTML = "";
     if (!filtered || filtered.length === 0) {
       const empty = document.createElement("p");
-      empty.textContent = "No logs yet.";
+      empty.textContent = history ? "No stack history in the last 30 days." : "No logs yet.";
       logsListEl.appendChild(empty);
       return;
     }
@@ -8900,9 +8934,10 @@ async function refreshLogs() {
       logsListEl.appendChild(row);
     });
   } catch (err) {
+    if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     logsListEl.innerHTML = "";
     const empty = document.createElement("p");
-    empty.textContent = "Logs unavailable. Add a server in Servers to enable operational logs.";
+    empty.textContent = history ? "Stack history unavailable." : "Logs unavailable. Add a server in Servers to enable operational logs.";
     logsListEl.appendChild(empty);
   }
 }
@@ -9817,16 +9852,23 @@ scanBtn.addEventListener("click", async () => {
   const scanTargets = wasSelectiveScan ? Array.from(selectedScanServers) : "all";
   let effectiveTargets = scanTargets;
   let skippedOffline = [];
+  let skippedDuplicates = [];
   if (Array.isArray(scanTargets)) {
-    skippedOffline = scanTargets.filter((key) => String((cachedServerInfo[key] || {}).status || "").toLowerCase() === "offline");
-    effectiveTargets = scanTargets.filter((key) => !skippedOffline.includes(key));
+    const duplicateScopes = new Set(cachedRemotes.filter((server) => server.duplicate_of).map((server) => `remote:${server.name}`));
+    skippedDuplicates = scanTargets.filter((key) => duplicateScopes.has(key));
+    const uniqueTargets = scanTargets.filter((key) => !duplicateScopes.has(key));
+    skippedOffline = uniqueTargets.filter((key) => String((cachedServerInfo[key] || {}).status || "").toLowerCase() === "offline");
+    effectiveTargets = uniqueTargets.filter((key) => !skippedOffline.includes(key));
   }
   applyOptimisticScanState(effectiveTargets, skippedOffline);
   refreshStatus().catch(() => {});
   try {
     if (wasSelectiveScan) {
       if (Array.isArray(effectiveTargets) && effectiveTargets.length === 0) {
-        notify({ type: "warning", message: "All selected servers are offline — scan cancelled." });
+        const message = skippedDuplicates.length > 0
+          ? "Select an online server with a unique agent address to scan."
+          : "All selected servers are offline — scan cancelled.";
+        notify({ type: "warning", message });
         return;
       }
       for (const scope of effectiveTargets) {
@@ -9838,11 +9880,12 @@ scanBtn.addEventListener("click", async () => {
     }
     if (wasSelectiveScan) {
       const scannedCount = Array.isArray(effectiveTargets) ? effectiveTargets.length : 0;
-      const skippedCount = Array.isArray(skippedOffline) ? skippedOffline.length : 0;
-      const msg = skippedCount > 0
-        ? `Check updates finished (${scannedCount} scanned, ${skippedCount} skipped offline)`
-        : `Check updates finished (${scannedCount} scanned)`;
-      notify({ type: skippedCount > 0 ? "warning" : "success", message: msg });
+      const outcomes = [`${scannedCount} scanned`];
+      if (skippedOffline.length > 0) outcomes.push(`${skippedOffline.length} offline`);
+      if (skippedDuplicates.length > 0) {
+        outcomes.push(`${skippedDuplicates.length} ${skippedDuplicates.length === 1 ? "duplicate" : "duplicates"} skipped`);
+      }
+      notify({ type: outcomes.length > 1 ? "warning" : "success", message: `Check updates finished (${outcomes.join(", ")})` });
     } else {
       notify({ type: "info", message: "Check updates started — waiting for all servers." });
     }
@@ -9873,6 +9916,7 @@ refreshLogsBtn.addEventListener("click", async () => {
   }
 });
 clearLogsBtn.addEventListener("click", async () => {
+  if (logsLevelMode === "stack-history") return;
   try {
     await fetchJSON("/api/logs", { method: "DELETE" });
     await refreshLogs();
