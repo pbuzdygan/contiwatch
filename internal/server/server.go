@@ -71,7 +71,7 @@ type Server struct {
 	version               string
 	remoteScanRunning     atomic.Int64
 	stackJobs             *stackJobManager
-	stackOperationHistory *stackOperationHistory
+	stackOperationHistory *operationHistory
 	agentCompose          agentComposeGate
 	stackJobStateDir      string
 	stackFilesInUse       sync.Map
@@ -80,6 +80,8 @@ type Server struct {
 	serverConfigMu        sync.Mutex
 	streamMu              sync.Mutex
 	activeStreams         int
+
+	updateOperationHistory *operationHistory
 
 	serverInfoMu      sync.RWMutex
 	serverInfo        map[string]serverInfoSnapshot
@@ -164,9 +166,13 @@ func New(store *config.Store, watcher *dockerwatcher.Watcher, agentMode bool, ag
 	}
 	s.routes()
 	if !agentMode && statePath != "" {
-		s.stackOperationHistory, err = openStackOperationHistory(path.Join(path.Dir(statePath), "stack_history.json"))
+		s.stackOperationHistory, err = openOperationHistory(path.Join(path.Dir(statePath), "stack_history.json"))
 		if err != nil {
 			s.addLog("warn", "Unable to open stack operation history")
+		}
+		s.updateOperationHistory, err = openOperationHistory(path.Join(path.Dir(statePath), "update_history.json"))
+		if err != nil {
+			s.addLog("warn", "Unable to open update operation history")
 		}
 		s.stackJobStateDir = path.Join(path.Dir(statePath), "stack_jobs")
 		s.restoreRemoteStackJobs(store.Get())
@@ -929,16 +935,21 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("kind") == "stack-history" {
+	kind := r.URL.Query().Get("kind")
+	if kind == "stack-history" || kind == "update-history" {
+		history, label := s.stackOperationHistory, "stack"
+		if kind == "update-history" {
+			history, label = s.updateOperationHistory, "update"
+		}
 		switch {
 		case s.agentMode:
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method != http.MethodGet:
 			w.WriteHeader(http.StatusMethodNotAllowed)
-		case s.stackOperationHistory == nil:
-			writeError(w, http.StatusServiceUnavailable, errors.New("stack history unavailable"))
+		case history == nil:
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("%s history unavailable", label))
 		default:
-			writeJSON(w, http.StatusOK, s.stackOperationHistory.list())
+			writeJSON(w, http.StatusOK, history.list())
 		}
 		return
 	}
@@ -1256,6 +1267,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 
 	var result dockerwatcher.UpdateResult
 	var err error
+	var history *operationHistoryEntry
 	if dockerwatcher.IsSelfContainer(containerID) {
 		if !s.agentMode {
 			writeError(w, http.StatusBadRequest, errors.New("self update is only supported in agent mode"))
@@ -1292,6 +1304,8 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, errors.New("server in maintenance"))
 			return
 		}
+		target := s.updateHistoryTarget(true, serverName, containerID)
+		history = s.beginUpdateHistory(scanKey(false, serverName), "manual", target)
 		if selfUpdate {
 			result, err = s.updateRemoteSelfUpdate(updateCtx, remote, containerID)
 		} else {
@@ -1299,6 +1313,7 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			if selfUpdate && isAgentSelfUpdateConflict(err) {
+				s.finishUpdateHistory(history, result, err)
 				writeError(w, http.StatusConflict, err)
 				return
 			}
@@ -1311,10 +1326,16 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 				}
 				s.addLog("warn", fmt.Sprintf("update connection closed: %s (agent restarting)", containerID))
 			} else {
+				s.finishUpdateHistory(history, result, err)
 				s.reportManualUpdateFailure(cfg, serverName, "remote", containerID, err)
 				writeError(w, http.StatusBadGateway, err)
 				return
 			}
+		}
+		if history != nil && isAgentRestartUpdate(result) {
+			// The HTTP response still returns immediately while the agent restarts.
+			go s.confirmUpdateHistory(context.Background(), history, remote, target)
+			history = nil
 		}
 	} else {
 		localServer, ok := findLocalServer(cfg.LocalServers, serverName)
@@ -1326,8 +1347,11 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, errors.New("server in maintenance"))
 			return
 		}
-		watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(localServer.Socket))
-		if err != nil {
+		history = s.beginUpdateHistory(scanKey(true, serverName), "manual", s.updateHistoryTarget(false, serverName, containerID))
+		watcher, watchErr := dockerwatcher.NewWithHost(dockerHostFromSocket(localServer.Socket))
+		if watchErr != nil {
+			err = watchErr
+			s.finishUpdateHistory(history, result, err)
 			s.reportManualUpdateFailure(cfg, serverName, "local", containerID, err)
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -1335,11 +1359,13 @@ func (s *Server) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
 		defer watcher.Close()
 		result, err = watcher.UpdateContainer(updateCtx, containerID, cfg)
 		if err != nil {
+			s.finishUpdateHistory(history, result, err)
 			s.reportManualUpdateFailure(cfg, serverName, "local", containerID, err)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
+	s.finishUpdateHistory(history, result, nil)
 	serverLabel := serverName
 	if serverLabel == "" {
 		serverLabel = "local"
@@ -1447,7 +1473,9 @@ func (s *Server) handleSelfUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAggregate(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
-	writeJSON(w, http.StatusOK, s.buildAggregateResults(cfg))
+	results := s.buildAggregateResults(cfg)
+	s.addUpdateHistoryLinks(results)
+	writeJSON(w, http.StatusOK, results)
 }
 
 var errScanInProgress = errors.New("scan already in progress")
@@ -2138,6 +2166,7 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 		if ctx.Err() != nil {
 			return updatedCount, ctx.Err()
 		}
+		history := s.beginUpdateHistory(scanKey(false, remote.Name), scanUpdateTrigger(ctx), container)
 		var updateResult dockerwatcher.UpdateResult
 		var err error
 		isAgentTarget := isRemoteAgentUpdateTarget(container)
@@ -2157,12 +2186,13 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 				s.addLog("warn", fmt.Sprintf("update connection closed: %s (agent restarting)", container.ID))
 			} else {
 				s.addLog("error", fmt.Sprintf("update failed for %s on %s (remote): %s", updateTargetLabel(container.Name), updateTargetLabel(remote.Name), updateFailureReason(err.Error())))
+				s.finishUpdateHistory(history, updateResult, err)
 				markScanResultUpdateError(result, container.ID, err)
 				continue
 			}
 		}
 		if isAgentRestartUpdate(updateResult) {
-			refreshed, waitErr := s.waitForRemoteUpdateConfirmation(ctx, remote, container)
+			refreshed, waitErr := s.confirmUpdateHistory(ctx, history, remote, container)
 			if waitErr != nil {
 				return updatedCount, waitErr
 			}
@@ -2171,6 +2201,7 @@ func (s *Server) autoUpdateRemote(ctx context.Context, cfg config.Config, remote
 			s.addLog("info", fmt.Sprintf("remote self update confirmed: %s on %s", container.Name, remote.Name))
 			continue
 		}
+		s.finishUpdateHistory(history, updateResult, nil)
 		s.logUpdateResult(cfg, remote.Name, "remote", updateResult, true, false)
 		updateScanResultContainer(result, container.ID, updateResult)
 		if updateResult.Updated {
@@ -2220,10 +2251,7 @@ func (s *Server) waitForRemoteUpdateConfirmation(ctx context.Context, remote con
 		refreshed, err := fetchRemoteScanStatus(waitCtx, remote)
 		if err == nil {
 			for _, container := range refreshed.Containers {
-				if container.Name != target.Name && container.ID != target.ID {
-					continue
-				}
-				if container.Updated && !container.UpdateAvailable {
+				if remoteUpdateConfirmed(container, target) {
 					return refreshed, nil
 				}
 			}
@@ -2330,6 +2358,10 @@ func (s *Server) autoUpdateLocal(ctx context.Context, cfg config.Config, local c
 	}
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
+		for _, target := range targets {
+			history := s.beginUpdateHistory(scanKey(true, local.Name), scanUpdateTrigger(ctx), target)
+			s.finishUpdateHistory(history, dockerwatcher.UpdateResult{}, err)
+		}
 		return result, 0, err
 	}
 	defer watcher.Close()
@@ -2340,7 +2372,9 @@ func (s *Server) autoUpdateLocal(ctx context.Context, cfg config.Config, local c
 		if ctx.Err() != nil {
 			return result, updatedCount, ctx.Err()
 		}
+		history := s.beginUpdateHistory(scanKey(true, local.Name), scanUpdateTrigger(ctx), container)
 		updateResult, err := watcher.UpdateContainer(ctx, container.ID, cfg)
+		s.finishUpdateHistory(history, updateResult, err)
 		if err != nil {
 			s.addLog("error", fmt.Sprintf("update failed for %s on %s (local): %s", updateTargetLabel(container.Name), updateTargetLabel(local.Name), updateFailureReason(err.Error())))
 			markScanResultUpdateError(&result, container.ID, err)

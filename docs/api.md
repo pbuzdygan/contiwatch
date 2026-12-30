@@ -62,7 +62,7 @@ Previews return `tz`, `now`, `next_runs`, and optional `error`. Invalid preview 
 | POST | `/api/scan/stop` | Cancel a scan/batch. |
 | GET | `/api/scan/state` | Controller scan running state. |
 | GET | `/api/status` | Last local/agent scan snapshot. |
-| GET | `/api/aggregate` | Controller local and remote status. |
+| GET | `/api/aggregate` | Controller local and remote status. A container includes `update_history_id` when a retained update references its original or replacement ID on that server. |
 | POST | `/api/update/{container_id}` | Update a selected container. |
 | POST | `/api/self-update?container={container_id}` | Agent-only helper update for the container running that agent. Returns `409` while a Compose operation or self-update is active. |
 
@@ -140,8 +140,9 @@ Stack detail and save responses include an overall `apply_status` and `file_appl
 | --- | --- | --- |
 | GET, POST, DELETE | `/api/logs` | Read, append, or clear application event logs. |
 | GET | `/api/logs?kind=stack-history` | Controller-only history of stack operations with scope, name, action, result, last reported stage, and timestamps. Retains the latest 1,000 operations within 30 days. |
+| GET | `/api/logs?kind=update-history` | Controller-only history of container update attempts with operation ID, scope, container name and ID, trigger, result, stage or failure summary, and timestamps. A verified replacement may include `replacement_id`. Retains the latest 1,000 attempts within 30 days. |
 | POST | `/api/notifications/test` | Body `webhook_url`; validates an official Discord HTTPS webhook URL and sends a test independently of saved notification settings. |
 
 Application event logs are separate from container log WebSockets. See [Discord notification scenarios](discord-webhook.md).
 
-Clearing application events leaves stack history intact. A stack operation that was running when the controller stopped is shown as unconfirmed until a recovered job reports a result.
+Clearing application events leaves stack and update history intact. An operation that was running when the controller stopped is shown as unconfirmed. A recovered stack job can replace that result.

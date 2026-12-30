@@ -16,7 +16,7 @@ import (
 
 func TestStackOperationHistoryTracksJobWithoutSavingRawError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stack_history.json")
-	history, err := openStackOperationHistory(path)
+	history, err := openOperationHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestStackOperationHistoryTracksJobWithoutSavingRawError(t *testing.T) {
 		t.Fatalf("history must use private file permissions: %v", err)
 	}
 
-	reopened, err := openStackOperationHistory(path)
+	reopened, err := openOperationHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestStackOperationHistoryTracksJobWithoutSavingRawError(t *testing.T) {
 
 	rr := httptest.NewRecorder()
 	s.handleLogs(rr, httptest.NewRequest(http.MethodGet, "/api/logs?kind=stack-history", nil))
-	var entries []stackOperationEntry
+	var entries []operationHistoryEntry
 	if err := json.Unmarshal(rr.Body.Bytes(), &entries); err != nil || rr.Code != http.StatusOK ||
 		len(entries) != 1 || entries[0].ID != job.id || entries[0].Status != stackJobFailed ||
 		entries[0].Stage != "pull" || entries[0].FinishedAt == nil {
@@ -78,12 +78,12 @@ func TestStackOperationHistoryTracksJobWithoutSavingRawError(t *testing.T) {
 func TestStackOperationHistoryExpiresAndCapsRecords(t *testing.T) {
 	now := time.Now()
 	path := filepath.Join(t.TempDir(), "stack_history.json")
-	entries := []stackOperationEntry{
-		{ID: "expired", StartedAt: now.Add(-stackOperationRetention - time.Minute), Status: stackJobSucceeded},
+	entries := []operationHistoryEntry{
+		{ID: "expired", StartedAt: now.Add(-operationHistoryRetention - time.Minute), Status: stackJobSucceeded},
 		{ID: "interrupted", StartedAt: now.Add(-time.Hour), Status: stackJobRunning, Stage: "up"},
 	}
-	for i := 0; i < stackOperationLimit; i++ {
-		entries = append(entries, stackOperationEntry{
+	for i := 0; i < operationHistoryLimit; i++ {
+		entries = append(entries, operationHistoryEntry{
 			ID: fmt.Sprintf("job-%d", i), Status: stackJobSucceeded,
 			StartedAt: now.Add(-time.Hour - time.Duration(i+1)*time.Second),
 		})
@@ -95,12 +95,12 @@ func TestStackOperationHistoryExpiresAndCapsRecords(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	history, err := openStackOperationHistory(path)
+	history, err := openOperationHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := history.list()
-	if len(got) != stackOperationLimit || got[0].ID != "interrupted" ||
+	if len(got) != operationHistoryLimit || got[0].ID != "interrupted" ||
 		got[0].Status != stackJobUnconfirmed || got[0].Stage != "up" {
 		t.Fatal("expected capped history and an unconfirmed interrupted operation")
 	}
@@ -112,7 +112,7 @@ func TestStackOperationHistoryExpiresAndCapsRecords(t *testing.T) {
 	if err != nil || strings.Contains(string(data), "expired") {
 		t.Fatalf("expired records must also be removed from disk: %v", err)
 	}
-	if updated := history.list(); len(updated) != stackOperationLimit || updated[0].Status != stackJobSucceeded {
+	if updated := history.list(); len(updated) != operationHistoryLimit || updated[0].Status != stackJobSucceeded {
 		t.Fatal("recovered result must replace its original record")
 	}
 }

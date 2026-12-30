@@ -135,7 +135,11 @@ func TestAutoUpdateRemoteUpdatesAgentLastAndConfirmsRestart(t *testing.T) {
 	}))
 	defer agent.Close()
 
-	s := &Server{scanStates: map[string]scanState{}}
+	history, err := openOperationHistory(filepath.Join(t.TempDir(), "update_history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{scanStates: map[string]scanState{}, updateOperationHistory: history}
 	result := dockerwatcher.ScanResult{
 		ServerName: "remote",
 		Containers: []dockerwatcher.ContainerStatus{
@@ -144,7 +148,8 @@ func TestAutoUpdateRemoteUpdatesAgentLastAndConfirmsRestart(t *testing.T) {
 		},
 	}
 
-	updated, err := s.autoUpdateRemote(context.Background(), config.DefaultConfig(), config.RemoteServer{
+	ctx := context.WithValue(t.Context(), scheduledUpdateContextKey{}, true)
+	updated, err := s.autoUpdateRemote(ctx, config.DefaultConfig(), config.RemoteServer{
 		Name: "remote", URL: agent.URL,
 	}, &result)
 	if err != nil {
@@ -158,6 +163,18 @@ func TestAutoUpdateRemoteUpdatesAgentLastAndConfirmsRestart(t *testing.T) {
 	}
 	if len(result.Containers) != 2 || !result.Containers[0].Updated || !result.Containers[1].Updated {
 		t.Fatalf("expected refreshed confirmed status, got %+v", result.Containers)
+	}
+	entries := history.list()
+	if len(entries) != 2 || entries[0].Trigger != "scheduled" || entries[0].Status != stackJobSucceeded ||
+		entries[0].ContainerID != "agent-id" || entries[0].ReplacementID != "agent-new-id" {
+		t.Fatalf("want confirmed scheduled agent replacement in history, got %+v", entries)
+	}
+	result.ServerName = "remote"
+	scans := []dockerwatcher.ScanResult{result, {ServerName: "another-server", Containers: result.Containers}}
+	s.addUpdateHistoryLinks(scans)
+	if scans[0].Containers[1].UpdateHistoryID != entries[0].ID || scans[1].Containers[1].UpdateHistoryID != "" ||
+		result.Containers[1].UpdateHistoryID != "" {
+		t.Fatal("only the matching server and replacement should link to the update")
 	}
 }
 
@@ -227,11 +244,96 @@ func TestManualRemoteUpdateWithMissingResultIsUnconfirmed(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{store: store}
+	historyPath := filepath.Join(t.TempDir(), "update_history.json")
+	history, err := openOperationHistory(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store, updateOperationHistory: history}
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/update/app-id?server=remote:test", nil)
 	s.handleUpdateContainer(recorder, request)
 	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "update result unconfirmed") {
 		t.Fatalf("want unconfirmed outcome, got %d: %s", recorder.Code, recorder.Body.String())
 	}
+	reopened, err := openOperationHistory(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.updateOperationHistory = reopened
+	s.handleLogs(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/api/logs", nil))
+	recorder = httptest.NewRecorder()
+	s.handleLogs(recorder, httptest.NewRequest(http.MethodGet, "/api/logs?kind=update-history", nil))
+	var entries []operationHistoryEntry
+	if err := json.Unmarshal(recorder.Body.Bytes(), &entries); err != nil || recorder.Code != http.StatusOK ||
+		len(entries) != 1 || entries[0].Trigger != "manual" || entries[0].ContainerID != "app-id" ||
+		entries[0].Status != stackJobUnconfirmed || entries[0].FinishedAt == nil {
+		t.Fatalf("want durable unconfirmed manual update, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "EOF") {
+		t.Fatal("update history must not contain raw agent errors")
+	}
+}
+
+func TestManualAgentUpdateHistoryWaitsForReplacement(t *testing.T) {
+	old := dockerwatcher.ContainerStatus{ID: "old-agent", Name: "agent", Updated: true}
+	replacement := dockerwatcher.ContainerStatus{ID: "new-agent", Name: old.Name, Updated: true}
+	statusRequested := make(chan struct{}, 1)
+	verify := make(chan struct{}, 1)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/self-update":
+			w.WriteHeader(http.StatusAccepted)
+		case "/api/status":
+			select {
+			case statusRequested <- struct{}{}:
+			default:
+			}
+			<-verify
+			writeJSON(w, http.StatusOK, dockerwatcher.ScanResult{
+				Containers: []dockerwatcher.ContainerStatus{old, replacement},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer agent.Close()
+	defer close(verify)
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(cfg *config.Config) {
+		cfg.RemoteServers = []config.RemoteServer{{Name: "test", URL: agent.URL}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := openOperationHistory(filepath.Join(t.TempDir(), "update_history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{
+		store: store, updateOperationHistory: history,
+		lastScans: []dockerwatcher.ScanResult{{ServerName: "test", Containers: []dockerwatcher.ContainerStatus{old}}},
+	}
+	response := httptest.NewRecorder()
+	s.handleUpdateContainer(response, httptest.NewRequest(http.MethodPost,
+		"/api/update/old-agent?server=remote:test&self_update=1", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "agent restarting") {
+		t.Fatalf("want immediate restart response, got %d: %s", response.Code, response.Body.String())
+	}
+	select {
+	case <-statusRequested:
+	case <-time.After(5 * time.Second):
+		t.Fatal("controller did not check the agent restart")
+	}
+	running := history.list()
+	if len(running) != 1 || running[0].Status != stackJobRunning {
+		t.Fatalf("want the history entry to remain running until confirmation, got %+v", running)
+	}
+	verify <- struct{}{}
+	waitUntil(t, func() bool {
+		entries := history.list()
+		return len(entries) == 1 && entries[0].Status == stackJobSucceeded && entries[0].ReplacementID == replacement.ID
+	})
 }

@@ -12,7 +12,7 @@ const functions = [
   "isRemoteStackTargetOffline", "refreshStackTargetAvailability", "runScopedRefresh",
   "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "readStoredStackJobs", "writeStoredStackJobs", "rememberStackJob", "waitForStackJob", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
-  "stackHistoryToastActions", "formatStackHistoryEntry",
+  "stackHistoryToastActions", "formatStackHistoryEntry", "formatUpdateHistoryEntry", "operationHistoryOutcome",
 ].map((name) => {
   const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
   assert.notEqual(start, -1, `Missing application function: ${name}`);
@@ -492,6 +492,16 @@ test("A stack notification links to the operation shown in history", () => {
   const entry = c.formatStackHistoryEntry({ id, scope: "remote:nas", name: "media", action: "redeploy", status: "failed", stage: "pull" });
   assert.equal(entry.id, id);
   assert.equal(entry.message, "remote:nas · media · Redeploy · Failed · Pulling images");
+});
+
+test("Update history displays the trigger, outcome and safe failure reason", () => {
+  const { context: c } = fixture();
+  const entry = c.formatUpdateHistoryEntry({
+    id: "a".repeat(32), scope: "remote:nas", name: "media", trigger: "scheduled",
+    status: "unconfirmed", stage: "Agent restart could not be verified",
+  });
+  assert.equal(entry.level, "warn");
+  assert.equal(entry.message, "remote:nas · media · Scheduled scan · Result unconfirmed · Agent restart could not be verified");
 });
 
 test("A colliding stack can be edited but cannot run Compose", async () => {

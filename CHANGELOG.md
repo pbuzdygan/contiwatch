@@ -1,6 +1,10 @@
 # Changelog
 
-## v1.3.7
+## Unreleased
+
+- Events: retain container update attempts for 30 days or up to 1,000 entries. In Updates → server details, use History to open a container's latest retained update.
+
+## v1.4.0
 
 ### Bug fixes
 

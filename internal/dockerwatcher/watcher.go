@@ -49,6 +49,7 @@ type ContainerStatus struct {
 	Updated         bool      `json:"updated"`
 	LastChecked     time.Time `json:"last_checked"`
 	Error           string    `json:"error,omitempty"`
+	UpdateHistoryID string    `json:"update_history_id,omitempty"`
 }
 
 type ContainerInfo struct {

@@ -4,31 +4,37 @@ Status **Proposed** · Reviewed 2026-12-28 · Contiwatch baseline `dev` at `e4de
 
 ## Delivery status and closeout checklist
 
-The status below is based on `dev` at `3dfb99b` and the v1.3.7 changelog. The findings and feature comparison later in this document describe the original review baseline. Implementation status is separate from release publication and verification on deployed agents.
+The status below is based on `dev` and the v1.4.0 changelog. The findings and feature comparison later in this document describe the original review baseline. Implementation status is separate from release publication and verification on deployed agents.
 
 | Area | Status |
 | --- | --- |
 | Update outcomes | Implemented expected-image and runtime verification, failure and unconfirmed outcomes in Updates and Events, Discord reporting, and remote agent self-update confirmation. Complete the release verification in step 1. |
 | Stack execution and storage | Implemented Compose stages, remote input snapshots, local save exclusion, editor file history, applied-file indicators, job recovery and safe submission retry on capable agents, self-update exclusion, project collision protection, server renaming, duplicate endpoint detection, and interrupted-save recovery. |
-| Events and operations | Implemented persistent **Stack history** in Events with target, action, result and last stage. The controller retains at most 1,000 operations for 30 days. In-app stack notifications link to the matching history entry. Discord links and durable container-update history remain open. |
+| Events and operations | Events includes persistent **Stack history** and **Update history**, each retaining at most 1,000 operations for 30 days. In-app stack notifications and container details link to the matching history. Discord links are deferred. |
 | Diagnostics | Use on-demand **Servers → Health check** and the existing container state, restart counts and logs. Health currently reports Docker usage and reclaimable space. |
 
-### 1. Verify and release the v1.3.7 baseline
+### 1. Verify and release the v1.4.0 baseline
 
-- [ ] Complete the update failure matrix. Confirm that a failed pull preserves the original container, and that create, start, verification and lost-agent-response failures are visible with the correct outcome in Updates, Events and enabled Discord notifications. Extend fixtures where coverage is missing.
+- [x] Complete the update failure matrix with isolated fixtures. A failed pull did not stop or remove the original container. Pull, create, start, verification and lost-agent-response failures appeared in the Updates data, Events and the Discord webhook fixture. Chromium verified the Failed section and the unconfirmed result label.
 - [ ] Verify on isolated controller and agent deployments with a persistent data volume, one current agent and one legacy agent. Exercise a controller restart during an accepted job, a dropped submission acknowledgement, an agent self-update during Compose, rollback of an interrupted file save, server renaming, duplicate endpoint scanning and Events history retention. Include the supported Docker API levels from the verification guide.
 - [ ] Pass the documented test, static analysis, race, frontend, CI and release image checks. Verify the controller update first, then upgrade one agent and confirm job recovery, self-update exclusion and compatibility with remaining older agents. Record the deployed versions and results before marking the release verified. Publish only through the authorized release workflow.
+
+Verification on `dev` at `a2d22e7` used binaries built from the candidate and the `1.3.6` tag. The controller upgraded first, then one agent, while the other agent stayed on 1.3.6. Each process had a private data mount retained across replacement. The mixed deployment recovered an accepted job after a forced controller restart, executed Compose once after a dropped acknowledgement, deferred self-update during Compose, rolled back an interrupted stack save, preserved stack storage on server rename, scanned a duplicate endpoint once, and enforced both history retention limits. Docker API fixtures negotiated 1.40, 1.43 and 1.55.
+
+A separate Docker Engine 29.10.2 (API 1.57) passed remote health and scan with the 1.4.0 controller and 1.3.6 agent, and the host Compose CLI passed `ps` against that engine. The environment denied `unshare` during import of a local test image. Container lifecycle and self-update with real workloads, Engine 24.0 or Synology compatibility, and the packaged release-image checks remain open.
+
+Go tests, vet, race tests, frontend build and Chromium checks, and the Go, npm and vendored dependency audits passed. Go binaries built for linux/amd64, linux/arm/v7 and linux/arm64. [CI for the candidate source](https://github.com/pbuzdygan/contiwatch/actions/runs/52671397360) passed the amd64 image build and runtime package audit.
 
 ### 2. Link notifications to stack operations
 
 - [x] Open **Events → Stack history** at the matching operation from a **Details** link in in-app stack notifications. Verify refresh, Back/Forward, PIN unlock and an unavailable entry.
-- [ ] Use a configured controller URL for Discord links when the recipient can reach it. Links carry identifiers and use the existing authentication.
+- Deferred. Use a configured controller URL for Discord links when this work resumes. Links carry identifiers and use the existing authentication.
 
 ### 3. Complete update history, the update queue and server freshness
 
 - [x] Add **Failed** to **Updates → server details**, with the affected containers and their error messages.
 
-- [ ] Extend bounded Events history to manual and scheduled container updates, showing target, trigger, time, stage and outcome. Link in-app results and enabled Discord reports to their records. Keep agent self-update results consistent with the controller's restart confirmation.
+- [x] Extend bounded Events history to container updates, showing target, trigger, time, stage and outcome. Link each container in Updates → Details to its latest retained update. Keep agent self-update results consistent with the controller's restart confirmation.
 - [ ] Build one update queue from existing scan results and policies. Show current and candidate image where known, the last outcome and observation time, and why an item is pending, held or skipped. Retain the last observation when a server goes offline and mark it stale. Reuse existing policy precedence and manual update actions.
 - [ ] Verify pending, held, failed, unconfirmed, stale and successful entries with fixtures. The queue and history should agree on the latest outcome, and loading either view should reuse stored observations.
 
@@ -38,7 +44,7 @@ The status below is based on `dev` at `3dfb99b` and the v1.3.7 changelog. The fi
 - The current Stacks container counts cover basic runtime visibility. Revisit a detailed comparison of saved and running service settings if a concrete diagnostic need appears.
 - Keep optional backlog proposals separate from the release checklist.
 
-[Verification guide](../../docs/testing.md) · [Release guide](../../docs/release-check.md) · [v1.3.7 changelog](../../CHANGELOG.md#v137)
+[Verification guide](../../docs/testing.md) · [Release guide](../../docs/release-check.md) · [v1.4.0 changelog](../../CHANGELOG.md#v140)
 
 ## Recommendation
 
@@ -107,7 +113,7 @@ Keep scans read-only. Report the operation stage and outcome in Updates, Discord
 
 **Interrupted stack saves.** Save a private rollback record before replacing the Compose and optional `.env` files. Restore the previous pair and file history before the next editor load, save, or stack action.
 
-The browser resumes job status after reload in the same tab using the job ID and target metadata. Events includes a persistent Stack history filter with action outcomes and Compose stages for the latest 1,000 operations within 30 days. In-app stack notifications link to their matching Events history entries. Broader operation history and Discord links remain open. Use target and operation identifiers in links without embedding credentials or file contents.
+The browser resumes job status after reload in the same tab using the job ID and target metadata. Events includes a persistent Stack history filter with action outcomes and Compose stages for the latest 1,000 operations within 30 days. In-app stack notifications link to their matching Events history entries. Discord links are deferred. Use target and operation identifiers in links without embedding credentials or file contents.
 
 **Exit criteria.** A concurrent save cannot change the inputs for a job that already accepted a revision. Refresh opens the same operation. Retrying an uncertain submission cannot launch a duplicate. New and old agents display supported progress accurately. Remote disconnection and controller restart produce an explicit outcome or a recoverable record. [Stack jobs](../../internal/server/stack_jobs.go) · [Stack job tests](../../internal/server/stack_jobs_test.go) · [Accepted authentication ADR](../../docs/ADR/ADR-001-controller-authentication-boundaries.md)
 
@@ -115,7 +121,7 @@ The browser resumes job status after reload in the same tab using the job ID and
 
 Keep server health and disk diagnostics on demand in Servers. Use existing container status and restart data for troubleshooting.
 
-Build the update queue, scoped history, fleet freshness and Discord links from the same operation and health evidence. Keep the existing default `notify_only`. Preserve the existing policy precedence and make reasons for skipped or deferred actions visible.
+Use the same operation and health evidence for the update queue, history, fleet freshness and any future Discord links. Keep the existing default `notify_only`. Preserve the existing policy precedence and make reasons for skipped or deferred actions visible.
 
 **Exit criteria.** Maintenance and existing container policies retain their behavior. A node that has gone offline keeps its prior observation time visible as stale. Alerts and history agree on the operation outcome and redact sensitive fields. [Scheduler config](../../docs/configuration.md#scheduler) · [Discord scenarios](../../docs/discord-webhook.md)
 

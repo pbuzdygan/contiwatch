@@ -310,6 +310,7 @@ func shouldApplySchedulerPlan(cfg config.Config) bool {
 }
 
 func (s *Server) runScheduledScan(runCtx context.Context) {
+	runCtx = context.WithValue(runCtx, scheduledUpdateContextKey{}, true)
 	currentCfg := s.store.Get()
 	s.setAllScanStates(currentCfg, scanStatePending)
 	s.addLog("info", "scheduled scan started")

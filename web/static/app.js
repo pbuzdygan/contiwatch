@@ -337,10 +337,10 @@ let checkingDebounceTimersByServerKey = {};
 let pendingSelfUpdates = {};
 let pendingSelfUpdateTimers = {};
 let logsLevelMode = "all";
-let stackHistorySelection = "";
-let stackHistoryReturnView = null;
-let stackHistoryFocusPending = false;
-let stackHistoryNavigationReady = false;
+let operationHistorySelection = "";
+let operationHistoryReturnView = null;
+let operationHistoryFocusPending = false;
+let operationHistoryNavigationReady = false;
 let logsRefreshRequest = 0;
 let containersSelectedScope = "";
 let containersSortMode = "name:asc";
@@ -719,7 +719,7 @@ async function submitPinGuard() {
       setPinGuardState(true, true);
       initServerStream();
       resumeStackJobs();
-      if (stackHistoryNavigationReady) showStackHistoryFromLocation();
+      if (operationHistoryNavigationReady) showOperationHistoryFromLocation();
       return;
     }
     if (res.status === 429 || (payload && payload.error === "LOCKOUT")) {
@@ -1992,6 +1992,23 @@ function buildContainerCard(container, result, canUpdateStopped, variant) {
 
   actions.appendChild(updateBtn);
   actions.appendChild(infoBtn);
+  if (/^[a-f0-9]{32}$/.test(container.update_history_id || "")) {
+    const historyBtn = document.createElement("button");
+    historyBtn.type = "button";
+    historyBtn.className = "btn-small secondary";
+    historyBtn.textContent = "History";
+    historyBtn.setAttribute("aria-label", `Update history for ${container.name || "container"}`);
+    historyBtn.addEventListener("click", () => {
+      closeDetailsModal();
+      const hash = `#update-operation=${container.update_history_id}`;
+      if (window.location.hash === hash) {
+        showOperationHistoryFromLocation();
+      } else {
+        window.location.hash = hash;
+      }
+    });
+    actions.appendChild(historyBtn);
+  }
   actions.appendChild(updateState);
   card.appendChild(actions);
   card.appendChild(infoPanel);
@@ -3495,13 +3512,19 @@ function getLogsLevelLabel(mode) {
       return "Error";
     case "stack-history":
       return "Stack history";
+    case "update-history":
+      return "Update history";
     default:
       return "All";
   }
 }
 
+function isOperationHistoryMode(mode) {
+  return mode === "stack-history" || mode === "update-history";
+}
+
 function renderLogsLevelButton(mode) {
-  clearLogsBtn?.classList.toggle("hidden", mode === "stack-history");
+  clearLogsBtn?.classList.toggle("hidden", isOperationHistoryMode(mode));
   if (!logsLevelBtn) return;
   const content = logsLevelBtn.querySelector(".logs-level-btn-content");
   if (!content) return;
@@ -3533,6 +3556,7 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     { value: "warn", label: "Warn" },
     { value: "error", label: "Error" },
     { value: "stack-history", label: "Stack history" },
+    { value: "update-history", label: "Update history" },
   ];
   logsLevelMenu.innerHTML = "";
   options.forEach((option) => {
@@ -3545,7 +3569,7 @@ function updateLogsLevelMenu(mode = logsLevelMode) {
     button.textContent = option.label;
     button.addEventListener("click", () => {
       logsLevelMode = option.value;
-      clearStackHistorySelection();
+      clearOperationHistorySelection();
       renderLogsLevelButton(logsLevelMode);
       updateLogsLevelMenu(logsLevelMode);
       closeLogsLevelMenu();
@@ -8928,11 +8952,7 @@ function formatStackHistoryEntry(entry) {
     up: "Compose up", down: "Compose down", pull: "Compose pull", redeploy: "Redeploy",
     restart: "Restart stack", start: "Start stack", stop: "Stop stack", kill: "Kill stack", rm: "Remove stack",
   };
-  const outcomes = {
-    running: ["info", "In progress"], succeeded: ["info", "Succeeded"],
-    failed: ["error", "Failed"], unconfirmed: ["warn", "Result unconfirmed"],
-  };
-  const [level, outcome] = Object.hasOwn(outcomes, entry.status) ? outcomes[entry.status] : outcomes.unconfirmed;
+  const [level, outcome] = operationHistoryOutcome(entry.status);
   const action = Object.hasOwn(actions, entry.action) ? actions[entry.action] : "Stack action";
   const stage = stackJobStageLabel(entry);
   return {
@@ -8943,39 +8963,60 @@ function formatStackHistoryEntry(entry) {
   };
 }
 
+function operationHistoryOutcome(status) {
+  const outcomes = {
+    running: ["info", "In progress"], succeeded: ["info", "Succeeded"],
+    failed: ["error", "Failed"], unconfirmed: ["warn", "Result unconfirmed"],
+    skipped: ["warn", "Skipped"],
+  };
+  return Object.hasOwn(outcomes, status) ? outcomes[status] : outcomes.unconfirmed;
+}
+
+function formatUpdateHistoryEntry(entry) {
+  const triggers = { manual: "Manual update", scan: "Scan", scheduled: "Scheduled scan" };
+  const trigger = Object.hasOwn(triggers, entry.trigger) ? triggers[entry.trigger] : "Update";
+  const [level, outcome] = operationHistoryOutcome(entry.status);
+  return {
+    id: entry.id,
+    timestamp: entry.started_at,
+    level,
+    message: [entry.scope, entry.name || entry.container_id, trigger, outcome, entry.stage].filter(Boolean).join(" · "),
+  };
+}
+
 function stackHistoryToastActions(id) {
   return /^[a-f0-9]{32}$/.test(id || "") ? [{ label: "Details", href: `#stack-operation=${id}` }] : [];
 }
 
-function clearStackHistorySelection() {
-  if (!stackHistorySelection) return;
-  stackHistorySelection = "";
-  stackHistoryFocusPending = false;
-  stackHistoryReturnView = null;
-  if (window.location.hash.startsWith("#stack-operation=")) {
+function clearOperationHistorySelection() {
+  if (!operationHistorySelection) return;
+  operationHistorySelection = "";
+  operationHistoryFocusPending = false;
+  operationHistoryReturnView = null;
+  if (/^#(?:stack|update)-operation=/.test(window.location.hash)) {
     window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
   }
 }
 
-function showStackHistoryFromLocation() {
-  if (!stackHistoryNavigationReady || (pinGuardEnabled && !pinGuardUnlocked)) return;
-  const id = /^#stack-operation=([a-f0-9]{32})$/.exec(window.location.hash)?.[1];
-  if (!id) {
-    const previous = stackHistoryReturnView;
+function showOperationHistoryFromLocation() {
+  if (!operationHistoryNavigationReady || (pinGuardEnabled && !pinGuardUnlocked)) return;
+  const match = /^#(stack|update)-operation=([a-f0-9]{32})$/.exec(window.location.hash);
+  if (!match) {
+    const previous = operationHistoryReturnView;
     if (!previous) return;
-    clearStackHistorySelection();
+    clearOperationHistorySelection();
     logsLevelMode = previous.mode;
     renderLogsLevelButton(logsLevelMode);
     updateLogsLevelMenu();
     setView(previous.view);
     return;
   }
-  if (!stackHistorySelection) {
-    stackHistoryReturnView = { view: currentView, mode: logsLevelMode };
+  if (!operationHistorySelection) {
+    operationHistoryReturnView = { view: currentView, mode: logsLevelMode };
   }
-  stackHistorySelection = id;
-  stackHistoryFocusPending = true;
-  logsLevelMode = "stack-history";
+  operationHistorySelection = match[2];
+  operationHistoryFocusPending = true;
+  logsLevelMode = `${match[1]}-history`;
   renderLogsLevelButton(logsLevelMode);
   updateLogsLevelMenu();
   setView("logs");
@@ -8986,12 +9027,15 @@ async function refreshLogs() {
   if (viewLogsEl.classList.contains("hidden") || (pinGuardEnabled && !pinGuardUnlocked)) return;
   const request = ++logsRefreshRequest;
   const level = logsLevelMode || "all";
-  const history = level === "stack-history";
+  const history = isOperationHistoryMode(level);
+  const stackHistory = level === "stack-history";
+  const historyLabel = getLogsLevelLabel(level);
+  const selectionKey = stackHistory ? "stackOperationId" : "updateOperationId";
   try {
-    const logs = await fetchJSON(history ? "/api/logs?kind=stack-history" : "/api/logs");
+    const logs = await fetchJSON(history ? `/api/logs?kind=${level}` : "/api/logs");
     if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     const list = Array.isArray(logs) ? logs : [];
-    const filtered = history ? list.map(formatStackHistoryEntry)
+    const filtered = history ? list.map(stackHistory ? formatStackHistoryEntry : formatUpdateHistoryEntry)
       : level === "all" ? list : list.filter((entry) => entry.level === level);
     filtered.sort((a, b) => {
       if (typeof a.seq === "number" && typeof b.seq === "number") {
@@ -8999,18 +9043,18 @@ async function refreshLogs() {
       }
       return new Date(b.timestamp) - new Date(a.timestamp);
     });
-    const selectedID = history ? stackHistorySelection : "";
-    const retainFocus = selectedID && document.activeElement?.dataset.stackOperationId === selectedID;
+    const selectedID = history ? operationHistorySelection : "";
+    const retainFocus = selectedID && document.activeElement?.dataset[selectionKey] === selectedID;
     const found = selectedID && filtered.some((entry) => entry.id === selectedID);
     logsListEl.innerHTML = "";
     let focusTarget = null;
     if ((selectedID && !found) || filtered.length === 0) {
       const empty = document.createElement("p");
-      empty.textContent = selectedID ? "This stack operation is unavailable in history."
-        : history ? "No stack history in the last 30 days." : "No logs yet.";
+      empty.textContent = selectedID ? `This ${stackHistory ? "stack operation" : "update"} is unavailable in history.`
+        : history ? `No ${historyLabel.toLowerCase()} in the last 30 days.` : "No logs yet.";
       logsListEl.appendChild(empty);
       if (selectedID) {
-        empty.dataset.stackOperationId = selectedID;
+        empty.dataset[selectionKey] = selectedID;
         focusTarget = empty;
       }
     }
@@ -9019,7 +9063,7 @@ async function refreshLogs() {
       row.className = "log-row";
       if (selectedID && entry.id === selectedID) {
         row.classList.add("log-row-selected");
-        row.dataset.stackOperationId = entry.id;
+        row.dataset[selectionKey] = entry.id;
         focusTarget = row;
       }
       const ts = new Date(entry.timestamp).toLocaleString();
@@ -9037,17 +9081,17 @@ async function refreshLogs() {
       row.append(tsEl, levelEl, msgEl);
       logsListEl.appendChild(row);
     });
-    if (focusTarget && (stackHistoryFocusPending || retainFocus)) {
+    if (focusTarget && (operationHistoryFocusPending || retainFocus)) {
       focusTarget.tabIndex = -1;
       focusTarget.focus({ preventScroll: true });
-      if (stackHistoryFocusPending) focusTarget.scrollIntoView({ block: "nearest" });
-      stackHistoryFocusPending = false;
+      if (operationHistoryFocusPending) focusTarget.scrollIntoView({ block: "nearest" });
+      operationHistoryFocusPending = false;
     }
   } catch (err) {
     if (request !== logsRefreshRequest || viewLogsEl.classList.contains("hidden")) return;
     logsListEl.innerHTML = "";
     const empty = document.createElement("p");
-    empty.textContent = history ? "Stack history unavailable." : "Logs unavailable. Add a server in Servers to enable operational logs.";
+    empty.textContent = history ? `${historyLabel} unavailable.` : "Logs unavailable. Add a server in Servers to enable operational logs.";
     logsListEl.appendChild(empty);
   }
 }
@@ -9363,7 +9407,7 @@ function renderToast(entry) {
             }
           }
           removeToast(entry.id);
-          if (window.location.hash === action.href) showStackHistoryFromLocation();
+          if (window.location.hash === action.href) showOperationHistoryFromLocation();
         });
         message.append(" ", link);
         return;
@@ -9836,7 +9880,7 @@ function setView(nextView) {
   if (["containers", "stacks", "images"].includes(nextView) && !isExperimentalEnabled(nextView)) {
     nextView = "status";
   }
-  if (nextView !== "logs") clearStackHistorySelection();
+  if (nextView !== "logs") clearOperationHistorySelection();
   currentView = nextView;
   document.body.dataset.view = nextView;
   updateGlobalSearchContext();
@@ -10053,7 +10097,7 @@ refreshLogsBtn.addEventListener("click", async () => {
   }
 });
 clearLogsBtn.addEventListener("click", async () => {
-  if (logsLevelMode === "stack-history") return;
+  if (isOperationHistoryMode(logsLevelMode)) return;
   try {
     await fetchJSON("/api/logs", { method: "DELETE" });
     await refreshLogs();
@@ -11373,9 +11417,9 @@ async function init() {
   updateContainersResourcesViewButtons();
   setView("status");
   setScanningUI(false);
-  stackHistoryNavigationReady = true;
-  window.addEventListener("hashchange", showStackHistoryFromLocation);
-  showStackHistoryFromLocation();
+  operationHistoryNavigationReady = true;
+  window.addEventListener("hashchange", showOperationHistoryFromLocation);
+  showOperationHistoryFromLocation();
   await refreshConfig();
   await refreshServers();
   initServerStream();

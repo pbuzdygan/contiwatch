@@ -20,6 +20,8 @@ Server maintenance mode pauses scans and updates per server. `Last scan` refers 
 
 Settings → Menu visibility controls access to container management views and optional sidebar shortcuts. Views cover containers, stacks, images, networks, volumes, shell, logs, and resource metrics. Notification scenarios and their switches are described in [Discord notifications](discord-webhook.md).
 
+Select **Update history** in the **Events** filter menu to review manual updates and updates triggered by scans, including scheduled scans. Each entry shows the time, server, container, trigger and outcome, with a stage or failure summary when available. In **Updates → Details**, select **History** next to **Info** to open the container's latest retained update. The controller keeps up to 1,000 attempts for 30 days across restarts. Clearing ordinary Events leaves this history intact.
+
 ## Stack editor and env
 
 The stack editor stores `docker-compose.yml` and an optional `.env` independently. The `.env` file is passed to Docker Compose for `${VARIABLE}` interpolation and placed next to the Compose file for local and remote operations.

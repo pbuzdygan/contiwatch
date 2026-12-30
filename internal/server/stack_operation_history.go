@@ -13,32 +13,35 @@ import (
 )
 
 const (
-	stackOperationRetention = 30 * 24 * time.Hour
-	stackOperationLimit     = 1000
-	stackOperationNameLimit = 128
+	operationHistoryRetention = 30 * 24 * time.Hour
+	operationHistoryLimit     = 1000
+	operationHistoryNameLimit = 128
 )
 
-type stackOperationEntry struct {
-	ID         string         `json:"id"`
-	Scope      string         `json:"scope"`
-	Name       string         `json:"name"`
-	Action     string         `json:"action"`
-	Stage      string         `json:"stage,omitempty"`
-	Status     stackJobStatus `json:"status"`
-	StartedAt  time.Time      `json:"started_at"`
-	FinishedAt *time.Time     `json:"finished_at,omitempty"`
+type operationHistoryEntry struct {
+	ID            string         `json:"id"`
+	Scope         string         `json:"scope"`
+	Name          string         `json:"name"`
+	Action        string         `json:"action,omitempty"`
+	Trigger       string         `json:"trigger,omitempty"`
+	ContainerID   string         `json:"container_id,omitempty"`
+	ReplacementID string         `json:"replacement_id,omitempty"`
+	Stage         string         `json:"stage,omitempty"`
+	Status        stackJobStatus `json:"status"`
+	StartedAt     time.Time      `json:"started_at"`
+	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
 }
 
-type stackOperationHistory struct {
+type operationHistory struct {
 	path    string
 	mu      sync.Mutex
-	entries []stackOperationEntry
+	entries []operationHistoryEntry
 	timer   *time.Timer
 	dirty   bool
 }
 
-func openStackOperationHistory(path string) (*stackOperationHistory, error) {
-	history := &stackOperationHistory{path: path}
+func openOperationHistory(path string) (*operationHistory, error) {
+	history := &operationHistory{path: path}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -52,10 +55,10 @@ func openStackOperationHistory(path string) (*stackOperationHistory, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(data, &history.entries); err != nil {
-		return nil, errors.New("invalid stack operation history")
+		return nil, errors.New("invalid operation history")
 	}
 	now := time.Now()
-	slices.SortFunc(history.entries, func(a, b stackOperationEntry) int {
+	slices.SortFunc(history.entries, func(a, b operationHistoryEntry) int {
 		return b.StartedAt.Compare(a.StartedAt)
 	})
 	for i := range history.entries {
@@ -72,13 +75,13 @@ func openStackOperationHistory(path string) (*stackOperationHistory, error) {
 	return history, nil
 }
 
-func (h *stackOperationHistory) put(entry stackOperationEntry, now time.Time) error {
+func (h *operationHistory) put(entry operationHistoryEntry, now time.Time) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !entry.StartedAt.After(now.Add(-stackOperationRetention)) {
+	if !entry.StartedAt.After(now.Add(-operationHistoryRetention)) {
 		return h.maintainLocked(now)
 	}
-	h.entries = slices.DeleteFunc(h.entries, func(old stackOperationEntry) bool {
+	h.entries = slices.DeleteFunc(h.entries, func(old operationHistoryEntry) bool {
 		if old.ID != entry.ID {
 			return false
 		}
@@ -88,28 +91,28 @@ func (h *stackOperationHistory) put(entry stackOperationEntry, now time.Time) er
 		return true
 	})
 	h.entries = append(h.entries, entry)
-	slices.SortStableFunc(h.entries, func(a, b stackOperationEntry) int {
+	slices.SortStableFunc(h.entries, func(a, b operationHistoryEntry) int {
 		return b.StartedAt.Compare(a.StartedAt)
 	})
 	h.dirty = true
 	return h.maintainLocked(now)
 }
 
-func (h *stackOperationHistory) list() []stackOperationEntry {
+func (h *operationHistory) list() []operationHistoryEntry {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	_ = h.maintainLocked(time.Now())
-	return append([]stackOperationEntry{}, h.entries...)
+	return append([]operationHistoryEntry{}, h.entries...)
 }
 
-func (h *stackOperationHistory) maintainLocked(now time.Time) error {
+func (h *operationHistory) maintainLocked(now time.Time) error {
 	previous := len(h.entries)
-	h.entries = slices.DeleteFunc(h.entries, func(entry stackOperationEntry) bool {
-		return !entry.StartedAt.After(now.Add(-stackOperationRetention))
+	h.entries = slices.DeleteFunc(h.entries, func(entry operationHistoryEntry) bool {
+		return !entry.StartedAt.After(now.Add(-operationHistoryRetention))
 	})
-	if len(h.entries) > stackOperationLimit {
-		clear(h.entries[stackOperationLimit:])
-		h.entries = h.entries[:stackOperationLimit]
+	if len(h.entries) > operationHistoryLimit {
+		clear(h.entries[operationHistoryLimit:])
+		h.entries = h.entries[:operationHistoryLimit]
 	}
 	h.dirty = h.dirty || len(h.entries) != previous
 	var err error
@@ -126,14 +129,14 @@ func (h *stackOperationHistory) maintainLocked(now time.Time) error {
 	return err
 }
 
-func (h *stackOperationHistory) scheduleLocked(now time.Time) {
+func (h *operationHistory) scheduleLocked(now time.Time) {
 	if h.timer != nil {
 		h.timer.Stop()
 		h.timer = nil
 	}
 	var next time.Time
 	if len(h.entries) > 0 {
-		next = h.entries[len(h.entries)-1].StartedAt.Add(stackOperationRetention)
+		next = h.entries[len(h.entries)-1].StartedAt.Add(operationHistoryRetention)
 	}
 	if retry := now.Add(time.Minute); h.dirty && (next.IsZero() || retry.Before(next)) {
 		next = retry
@@ -147,9 +150,9 @@ func (h *stackOperationHistory) scheduleLocked(now time.Time) {
 	}
 }
 
-func boundedStackOperationName(name string) string {
-	if len(name) > stackOperationNameLimit {
-		return strings.ToValidUTF8(name[:stackOperationNameLimit], "")
+func boundedOperationName(name string) string {
+	if len(name) > operationHistoryNameLimit {
+		return strings.ToValidUTF8(name[:operationHistoryNameLimit], "")
 	}
 	return name
 }
@@ -159,8 +162,8 @@ func (s *Server) observeStackOperation(job *stackJob) {
 		return
 	}
 	job.mu.Lock()
-	entry := stackOperationEntry{
-		ID: job.id, Name: boundedStackOperationName(job.name), Scope: boundedStackOperationName(job.scope),
+	entry := operationHistoryEntry{
+		ID: job.id, Name: boundedOperationName(job.name), Scope: boundedOperationName(job.scope),
 		Action: job.action, StartedAt: job.startedAt, Status: job.status,
 	}
 	if isValidStackAction(job.stage) {
