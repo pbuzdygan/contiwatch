@@ -60,6 +60,7 @@ type stackDetailResponse struct {
 }
 
 type stackSaveRequest struct {
+	CreateOnly          bool   `json:"create_only,omitempty"`
 	Scope               string `json:"scope"`
 	Name                string `json:"name"`
 	ComposeYml          string `json:"compose_yaml"`
@@ -115,18 +116,29 @@ func (s *Server) handleStacks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	cfg := s.store.Get()
+	storageKey, err := resolveStackStorageKey(cfg, serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	stacks, err := listStacksOnDisk(serverName)
+	stacks, err := listStacksOnDisk(storageKey)
 	if err != nil {
 		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: err.Error(), Stacks: []stackSummary{}})
 		return
 	}
-	cfg := s.store.Get()
-	containers, contErr := s.listContainersByScope(cfg, serverType, serverName)
+	if serverType == "remote" && s.getServerInfoStatus(serverType, serverName) == "offline" {
+		list := buildStackSummaries(stacks, nil)
+		for i := range list {
+			if list[i].ProjectConflict == "" {
+				list[i].Status = "unknown"
+			}
+		}
+		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: "Remote server is offline; saved configuration is available.", Stacks: list})
+		return
+	}
+	containers, contErr := s.listContainersByScope(r.Context(), cfg, serverType, serverName)
 	list := buildStackSummaries(stacks, containers)
 	if contErr != nil {
 		writeJSON(w, http.StatusOK, stacksResponse{Scope: scope, Error: contErr.Error(), Stacks: list})
@@ -155,7 +167,8 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	storageKey, err := resolveStackStorageKey(s.store.Get(), serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -168,7 +181,7 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root, err := openStackRoot(serverName, name, false)
+	root, err := openStackRoot(storageKey, name, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -179,7 +192,7 @@ func (s *Server) handleStackGet(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		setStackApplyStatus(root, serverType, &detail)
 		var stacks []stackSummary
-		stacks, err = listStacksOnDisk(serverName)
+		stacks, err = listStacksOnDisk(storageKey)
 		if err == nil {
 			if conflict := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(name)], name, false); conflict != nil {
 				detail.ProjectConflict = conflict.Error()
@@ -235,7 +248,8 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("invalid scope"))
 		return
 	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
+	storageKey, err := resolveStackStorageKey(s.store.Get(), serverName)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -243,7 +257,7 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	release, err := s.reserveStackFiles(serverName, payload.Name)
+	release, err := s.reserveStackFiles(storageKey, payload.Name)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -253,9 +267,9 @@ func (s *Server) handleStackSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("stack file exceeds the 4 MiB limit"))
 		return
 	}
-	detail, err := s.saveManagedStack(serverType, serverName, payload, listStacksOnDisk, openStackRoot)
+	detail, err := s.saveManagedStack(serverType, storageKey, payload, listStacksOnDisk, openStackRoot)
 	if err != nil {
-		if errors.Is(err, errStackProjectConflict) {
+		if errors.Is(err, errStackProjectConflict) || errors.Is(err, errStackAlreadyExists) {
 			writeError(w, http.StatusConflict, err)
 			return
 		}
@@ -312,6 +326,10 @@ func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if s.stackTargetOffline(payload) {
+		writeError(w, http.StatusServiceUnavailable, errStackTargetOffline)
+		return
+	}
 
 	cfg := s.store.Get()
 	payload, release, err := s.prepareStackAction(cfg, payload, loadStackDetail, listStacksOnDisk)
@@ -351,8 +369,16 @@ type parsedStackActionRequest struct {
 	stackActionRequest
 	serverType   string
 	serverName   string
+	storageKey   string
 	remote       config.RemoteServer
 	applyDigests stackFileDigests
+}
+
+func (p parsedStackActionRequest) storedServerName() string {
+	if p.storageKey != "" {
+		return p.storageKey
+	}
+	return p.serverName
 }
 
 // decodeStackActionRequest reads and validates a stack action request body.
@@ -390,9 +416,6 @@ func (s *Server) decodeStackActionRequest(r *http.Request) (parsedStackActionReq
 	}
 	serverType, serverName, err := parseScope(payload.Scope)
 	if err != nil {
-		return parsedStackActionRequest{}, err
-	}
-	if err := validateStackSegment(serverName, "server"); err != nil {
 		return parsedStackActionRequest{}, err
 	}
 	return parsedStackActionRequest{stackActionRequest: payload, serverType: serverType, serverName: serverName}, nil
@@ -443,11 +466,11 @@ func buildStackSummaries(stacks []stackSummary, containers []dockerwatcher.Conta
 	return result
 }
 
-func (s *Server) listContainersByScope(cfg config.Config, serverType, serverName string) ([]dockerwatcher.ContainerInfo, error) {
+func (s *Server) listContainersByScope(ctx context.Context, cfg config.Config, serverType, serverName string) ([]dockerwatcher.ContainerInfo, error) {
 	if serverType == "local" {
-		return s.listLocalContainers(cfg, serverName)
+		return s.listLocalContainers(ctx, cfg, serverName)
 	}
-	return s.listRemoteContainers(cfg, serverName)
+	return s.listRemoteContainers(ctx, cfg, serverName)
 }
 
 func listStacksOnDisk(serverName string) ([]stackSummary, error) {
@@ -521,12 +544,12 @@ func postRemoteStackAction(ctx context.Context, remote config.RemoteServer, requ
 	return nil
 }
 
-func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, stackName, action, envFile string, job *stackJob) error {
-	local, ok := findLocalServer(cfg.LocalServers, serverName)
+func runComposeFromStorage(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, envFile string, job *stackJob) error {
+	local, ok := findLocalServer(cfg.LocalServers, payload.serverName)
 	if !ok {
 		return errors.New("local server not found")
 	}
-	dir := stackDir(serverName, stackName)
+	dir := stackDir(payload.storedServerName(), payload.Name)
 	if _, err := os.Stat(filepath.Join(dir, "docker-compose.yml")); err != nil {
 		return err
 	}
@@ -534,7 +557,7 @@ func runComposeFromStorage(ctx context.Context, cfg config.Config, serverName, s
 	if host := dockerHostFromSocket(local.Socket); host != "" {
 		env["DOCKER_HOST"] = host
 	}
-	return runComposeAction(ctx, dir, stackName, action, env, envFile, job)
+	return runComposeAction(ctx, dir, payload.Name, payload.Action, env, envFile, job)
 }
 
 func runComposeFromPayload(ctx context.Context, payload stackActionRequest, dockerHost string, job *stackJob) error {

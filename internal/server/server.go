@@ -76,6 +76,7 @@ type Server struct {
 	stackFilesInUse       sync.Map
 	stackActionsInUse     sync.Map
 	stackEditorMu         sync.RWMutex
+	serverConfigMu        sync.Mutex
 	streamMu              sync.Mutex
 	activeStreams         int
 
@@ -340,6 +341,7 @@ type configResponse struct {
 func sanitizeConfigForResponse(cfg config.Config) configResponse {
 	webhookConfigured := strings.TrimSpace(cfg.DiscordWebhookURL) != ""
 	cfg.DiscordWebhookURL = ""
+	cfg.StackStorageKeys = nil
 	return configResponse{
 		Config:                   cfg,
 		RemoteServers:            sanitizeRemoteServersForResponse(cfg.RemoteServers),
@@ -692,14 +694,19 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		cfg := s.store.Get()
 		writeJSON(w, http.StatusOK, sanitizeRemoteServersForResponse(cfg.RemoteServers))
 	case http.MethodPost:
-		var payload config.RemoteServer
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		var request struct {
+			config.RemoteServer
+			OriginalName string `json:"original_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		payload := request.RemoteServer
 		payload.Name = strings.TrimSpace(payload.Name)
 		payload.URL = strings.TrimSpace(payload.URL)
 		payload.PublicIP = strings.TrimSpace(payload.PublicIP)
+		payload.Token = strings.TrimSpace(payload.Token)
 		if payload.Name == "" || payload.URL == "" {
 			writeError(w, http.StatusBadRequest, errors.New("name and url required"))
 			return
@@ -708,27 +715,45 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		s.serverConfigMu.Lock()
+		defer s.serverConfigMu.Unlock()
 		cfg := s.store.Get()
-		existing, hasExisting := findRemoteServer(cfg.RemoteServers, payload.Name)
-		payload.Token = strings.TrimSpace(payload.Token)
-		if payload.Token == "" && hasExisting {
+		if localNameExists(cfg.LocalServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by local server"))
+			return
+		}
+		original := strings.TrimSpace(request.OriginalName)
+		lookup := payload.Name
+		if original != "" {
+			lookup = original
+		}
+		existing, found := findRemoteServer(cfg.RemoteServers, lookup)
+		if original != "" && !found {
+			writeError(w, http.StatusNotFound, errors.New("remote server to edit was not found"))
+			return
+		}
+		if found && !strings.EqualFold(existing.Name, payload.Name) && remoteNameExists(cfg.RemoteServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by remote server"))
+			return
+		}
+		if found && payload.Token == "" {
 			payload.Token = existing.Token
 		}
-		if localNameExists(cfg.LocalServers, payload.Name) {
-			writeError(w, http.StatusBadRequest, errors.New("name already used by local server"))
+		keys, err := serverStackStorageChange(cfg, existing.Name, payload.Name, listStacksOnDisk)
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
 			return
 		}
 		updated, err := s.store.Update(func(cfg *config.Config) {
-			cfg.RemoteServers = upsertServer(cfg.RemoteServers, payload)
+			cfg.RemoteServers = replaceNamedServer(cfg.RemoteServers, existing.Name, payload, func(server config.RemoteServer) string { return server.Name })
+			cfg.StackStorageKeys = keys
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		s.refreshServerInfoCache(updated)
-		if remote, ok := findRemoteServer(updated.RemoteServers, payload.Name); ok {
-			go s.syncRemotePolicies(updated, []config.RemoteServer{remote})
-		}
+		go s.syncRemotePolicies(updated, []config.RemoteServer{payload})
 		writeJSON(w, http.StatusOK, sanitizeRemoteServersForResponse(updated.RemoteServers))
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -741,22 +766,50 @@ func (s *Server) handleLocals(w http.ResponseWriter, r *http.Request) {
 		cfg := s.store.Get()
 		writeJSON(w, http.StatusOK, cfg.LocalServers)
 	case http.MethodPost:
-		var payload config.LocalServer
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		var request struct {
+			config.LocalServer
+			OriginalName string `json:"original_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		payload := request.LocalServer
+		payload.Name = strings.TrimSpace(payload.Name)
+		payload.Socket = strings.TrimSpace(payload.Socket)
 		if payload.Name == "" || payload.Socket == "" {
 			writeError(w, http.StatusBadRequest, errors.New("name and socket required"))
 			return
 		}
+		s.serverConfigMu.Lock()
+		defer s.serverConfigMu.Unlock()
 		cfg := s.store.Get()
 		if remoteNameExists(cfg.RemoteServers, payload.Name) {
-			writeError(w, http.StatusBadRequest, errors.New("name already used by remote server"))
+			writeError(w, http.StatusConflict, errors.New("name already used by remote server"))
+			return
+		}
+		original := strings.TrimSpace(request.OriginalName)
+		lookup := payload.Name
+		if original != "" {
+			lookup = original
+		}
+		existing, found := findLocalServer(cfg.LocalServers, lookup)
+		if original != "" && !found {
+			writeError(w, http.StatusNotFound, errors.New("local server to edit was not found"))
+			return
+		}
+		if found && !strings.EqualFold(existing.Name, payload.Name) && localNameExists(cfg.LocalServers, payload.Name) {
+			writeError(w, http.StatusConflict, errors.New("name already used by local server"))
+			return
+		}
+		keys, err := serverStackStorageChange(cfg, existing.Name, payload.Name, listStacksOnDisk)
+		if err != nil {
+			writeError(w, http.StatusConflict, err)
 			return
 		}
 		updated, err := s.store.Update(func(cfg *config.Config) {
-			cfg.LocalServers = upsertLocal(cfg.LocalServers, payload)
+			cfg.LocalServers = replaceNamedServer(cfg.LocalServers, existing.Name, payload, func(server config.LocalServer) string { return server.Name })
+			cfg.StackStorageKeys = keys
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -779,6 +832,8 @@ func (s *Server) handleLocalByName(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("server name required"))
 		return
 	}
+	s.serverConfigMu.Lock()
+	defer s.serverConfigMu.Unlock()
 	updated, err := s.store.Update(func(cfg *config.Config) {
 		cfg.LocalServers = removeLocal(cfg.LocalServers, name)
 	})
@@ -800,6 +855,8 @@ func (s *Server) handleServerByName(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("server name required"))
 		return
 	}
+	s.serverConfigMu.Lock()
+	defer s.serverConfigMu.Unlock()
 	updated, err := s.store.Update(func(cfg *config.Config) {
 		cfg.RemoteServers = removeServer(cfg.RemoteServers, name)
 	})
@@ -2398,16 +2455,6 @@ func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-func upsertServer(servers []config.RemoteServer, input config.RemoteServer) []config.RemoteServer {
-	for i, srv := range servers {
-		if strings.EqualFold(srv.Name, input.Name) {
-			servers[i] = input
-			return servers
-		}
-	}
-	return append(servers, input)
-}
-
 func removeServer(servers []config.RemoteServer, name string) []config.RemoteServer {
 	filtered := make([]config.RemoteServer, 0, len(servers))
 	for _, srv := range servers {
@@ -2416,16 +2463,6 @@ func removeServer(servers []config.RemoteServer, name string) []config.RemoteSer
 		}
 	}
 	return filtered
-}
-
-func upsertLocal(servers []config.LocalServer, input config.LocalServer) []config.LocalServer {
-	for i, srv := range servers {
-		if strings.EqualFold(srv.Name, input.Name) {
-			servers[i] = input
-			return servers
-		}
-	}
-	return append(servers, input)
 }
 
 func removeLocal(servers []config.LocalServer, name string) []config.LocalServer {

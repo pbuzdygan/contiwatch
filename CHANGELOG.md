@@ -4,6 +4,10 @@
 
 ### Bug fixes
 
+- Servers: editing a name renames the existing server and keeps its saved stacks and agent token.
+- Container views: switching servers cancels the previous server's list request so an offline server cannot hold up the new selection.
+- Container stacks: New stack rejects exact duplicate names. A known offline agent can still have its saved files edited, and Compose actions are rejected before submission.
+
 - Updates: report a container update as successful only after Docker confirms the expected image and running or stopped state.
 - Updates: record local automatic update failures on the affected container, matching remote scans. A missing response to an ordinary remote update is reported as unconfirmed.
 

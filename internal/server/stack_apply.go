@@ -79,7 +79,7 @@ func compareStackFileDigests(applied, current []byte) string {
 }
 
 func recordStackApplication(payload parsedStackActionRequest) error {
-	root, err := openStackRoot(payload.serverName, payload.Name, false)
+	root, err := openStackRoot(payload.storedServerName(), payload.Name, false)
 	if err != nil {
 		return err
 	}

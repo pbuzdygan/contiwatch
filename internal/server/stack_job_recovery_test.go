@@ -80,7 +80,12 @@ func TestRemoteStackJobRecoveryAfterControllerRestart(t *testing.T) {
 		}
 	}
 
-	cfg := config.Config{RemoteServers: []config.RemoteServer{remote}}
+	renamed := remote
+	renamed.Name = "renamed-agent"
+	cfg := config.Config{
+		RemoteServers:    []config.RemoteServer{renamed},
+		StackStorageKeys: map[string]string{renamed.Name: remote.Name},
+	}
 	restarted := &Server{stackJobStateDir: dir, stackJobs: newStackJobManager()}
 	restarted.restoreRemoteStackJobs(cfg)
 	waitUntil(t, func() bool {
@@ -95,7 +100,8 @@ func TestRemoteStackJobRecoveryAfterControllerRestart(t *testing.T) {
 	afterCompletion.restoreRemoteStackJobs(cfg)
 	response := httptest.NewRecorder()
 	afterCompletion.handleStackJobStatus(response, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/stacks/jobs?id=%s", id), nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"succeeded"`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"succeeded"`) ||
+		!strings.Contains(response.Body.String(), `"scope":"remote:renamed-agent"`) {
 		t.Fatalf("completed job unavailable after restart: %d %s", response.Code, response.Body)
 	}
 }

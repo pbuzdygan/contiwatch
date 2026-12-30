@@ -156,6 +156,12 @@ func replacePrivateStackFileWithTemp(root *os.Root, name, temporary string, data
 }
 
 var errStackFilesInUse = errors.New("stack files are in use; retry after the current save or action finishes")
+var errStackAlreadyExists = errors.New("a stack with this name already exists on this server")
+var errStackTargetOffline = errors.New("remote server is offline. Compose action was not submitted")
+
+func (s *Server) stackTargetOffline(payload parsedStackActionRequest) bool {
+	return !s.agentMode && payload.serverType == "remote" && s.getServerInfoStatus("remote", payload.serverName) == "offline"
+}
 
 func (s *Server) saveManagedStack(serverType, serverName string, payload stackSaveRequest, list func(string) ([]stackSummary, error), open func(string, string, bool) (*os.Root, error)) (stackDetailResponse, error) {
 	// Serialize the collision check and file creation across differently named
@@ -166,7 +172,8 @@ func (s *Server) saveManagedStack(serverType, serverName string, payload stackSa
 	if err != nil {
 		return stackDetailResponse{}, err
 	}
-	if err := checkStackProjectName(stackProjectNames(stacks)[composeProjectName(payload.Name)], payload.Name, true); err != nil {
+	projectNames := stackProjectNames(stacks)[composeProjectName(payload.Name)]
+	if err := checkStackProjectName(projectNames, payload.Name, !payload.CreateOnly); err != nil {
 		return stackDetailResponse{}, err
 	}
 	root, err := open(serverName, payload.Name, true)
@@ -174,6 +181,17 @@ func (s *Server) saveManagedStack(serverType, serverName string, payload stackSa
 		return stackDetailResponse{}, err
 	}
 	defer root.Close()
+	if payload.CreateOnly {
+		// Check the active revision after recovering an interrupted first save.
+		if err := recoverStackSave(root); err != nil {
+			return stackDetailResponse{}, err
+		}
+		if _, err := root.Lstat("docker-compose.yml"); err == nil {
+			return stackDetailResponse{}, errStackAlreadyExists
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return stackDetailResponse{}, err
+		}
+	}
 	detail, err := saveStackEditorFiles(root, payload)
 	if err == nil {
 		setStackApplyStatus(root, serverType, &detail)
@@ -196,10 +214,15 @@ func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackAction
 	if s.agentMode {
 		return payload, func() {}, nil
 	}
+	storageKey, err := resolveStackStorageKey(cfg, payload.serverName)
+	if err != nil {
+		return payload, nil, err
+	}
+	payload.storageKey = storageKey
 	// Serialize synchronous and background actions while allowing remote saves.
-	key := stackProjectKey(payload.serverName, payload.Name)
+	key := stackProjectKey(storageKey, payload.Name)
 	s.stackEditorMu.RLock()
-	stacks, err := list(payload.serverName)
+	stacks, err := list(storageKey)
 	s.stackEditorMu.RUnlock()
 	if err != nil {
 		return payload, nil, err
@@ -222,7 +245,7 @@ func (s *Server) prepareStackAction(cfg config.Config, payload parsedStackAction
 }
 
 func (s *Server) prepareStackActionFiles(cfg config.Config, payload parsedStackActionRequest, load func(string, string) (stackDetailResponse, error)) (parsedStackActionRequest, func(), error) {
-	release, err := s.reserveStackFiles(payload.serverName, payload.Name)
+	release, err := s.reserveStackFiles(payload.storedServerName(), payload.Name)
 	if err != nil {
 		return payload, nil, err
 	}
@@ -237,7 +260,7 @@ func (s *Server) prepareStackActionFiles(cfg config.Config, payload parsedStackA
 	// Reading can roll back an interrupted save, even for actions that do not
 	// record an applied configuration. Serialize recovery with editor reads.
 	s.stackEditorMu.Lock()
-	snapshot, err := load(payload.serverName, payload.Name)
+	snapshot, err := load(payload.storedServerName(), payload.Name)
 	s.stackEditorMu.Unlock()
 	if err != nil {
 		release()

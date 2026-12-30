@@ -83,9 +83,24 @@ func TestManagedStackCreationRejectsConcurrentAliases(t *testing.T) {
 	if err := save("pi", second.name); err != nil {
 		t.Fatalf("same Compose project should be allowed on a different server: %v", err)
 	}
+	_, err := s.saveManagedStack("remote", "nas", stackSaveRequest{
+		Name: first.name, ComposeYml: "services: {replaced: {}}", CreateOnly: true,
+	}, list, open)
+	if !errors.Is(err, errStackAlreadyExists) {
+		t.Fatalf("creating a stack with the exact existing name must fail, got %v", err)
+	}
+	root, err := open("nas", first.name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := readStackFile(root, "docker-compose.yml")
+	root.Close()
+	if err != nil || string(data) != "services: {}" {
+		t.Fatalf("duplicate creation did not preserve the original file: %v", err)
+	}
 
 	// Simulate aliases already stored before collision validation was added.
-	root, err := open("nas", second.name, true)
+	root, err = open("nas", second.name, true)
 	if err != nil {
 		t.Fatal(err)
 	}

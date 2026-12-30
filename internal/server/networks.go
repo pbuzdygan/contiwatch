@@ -74,7 +74,7 @@ func (s *Server) handleNetworks(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errors.New("server name required"))
 			return
 		}
-		result, err := s.listLocalNetworks(cfg, name)
+		result, err := s.listLocalNetworks(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, networksResponse{Scope: "local:" + name, Error: err.Error(), Networks: []dockerwatcher.NetworkInfo{}})
 			return
@@ -93,7 +93,7 @@ func (s *Server) handleNetworks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if serverType == "local" {
-		result, err := s.listLocalNetworks(cfg, name)
+		result, err := s.listLocalNetworks(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, networksResponse{Scope: scope, Error: err.Error(), Networks: []dockerwatcher.NetworkInfo{}})
 			return
@@ -101,7 +101,7 @@ func (s *Server) handleNetworks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, networksResponse{Scope: scope, Networks: result})
 		return
 	}
-	result, err := s.listRemoteNetworks(cfg, name)
+	result, err := s.listRemoteNetworks(r.Context(), cfg, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, networksResponse{Scope: scope, Error: err.Error(), Networks: []dockerwatcher.NetworkInfo{}})
 		return
@@ -407,12 +407,12 @@ func (s *Server) handleNetworkDisconnect(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "disconnected"})
 }
 
-func (s *Server) listLocalNetworks(cfg config.Config, name string) ([]dockerwatcher.NetworkInfo, error) {
+func (s *Server) listLocalNetworks(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.NetworkInfo, error) {
 	local, ok := findLocalServer(cfg.LocalServers, name)
 	if !ok {
 		return nil, errors.New("local server not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
@@ -422,7 +422,7 @@ func (s *Server) listLocalNetworks(cfg config.Config, name string) ([]dockerwatc
 	return watcher.ListNetworks(ctx)
 }
 
-func (s *Server) listRemoteNetworks(cfg config.Config, name string) ([]dockerwatcher.NetworkInfo, error) {
+func (s *Server) listRemoteNetworks(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.NetworkInfo, error) {
 	remote, ok := findRemoteServer(cfg.RemoteServers, name)
 	if !ok {
 		return nil, errors.New("remote server not found")
@@ -431,7 +431,7 @@ func (s *Server) listRemoteNetworks(cfg config.Config, name string) ([]dockerwat
 		return nil, errors.New("remote url missing")
 	}
 	endpoint := strings.TrimSuffix(remote.URL, "/") + "/api/networks"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

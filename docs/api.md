@@ -42,6 +42,8 @@ Controller resource requests select a server with `scope=local:{name}` or `scope
 | GET | `/api/servers/health?scope=local:{name}` | On-demand Docker health/storage summary; controller also supports `remote:{name}`. |
 | POST | `/api/status/refresh` | Pull last scan snapshots from online agents and update the stream. |
 
+Send `original_name` when editing a local or remote server to rename the existing entry and retain access to its saved stacks. A blank token in a remote edit preserves the existing token.
+
 ## Scheduler
 
 | Method | Route | Contract |
@@ -112,9 +114,11 @@ A full manual or scheduled batch has no shared deadline; individual remote opera
 | POST | `/api/stacks/jobs` | Same request body as stack action; returns `202` with a job or `409` if one already runs for that stack. |
 | GET | `/api/stacks/jobs?id={job}` | Job status: `running`, `succeeded`, `failed`, or `unconfirmed`, with error details where applicable. |
 | POST | `/api/stacks/jobs/extend` | Body `{"id":"{job}"}`; extend the timeout by 10 minutes, forwarded to remote agents. |
-
-New stack names that map to the same Compose project as another stored stack on the configured server return `409`. Existing colliding stacks include `project_conflict` in list and detail responses. Compose actions for these entries return `409` while their saved files remain accessible.
 | GET / POST | `/api/stacks/jobs/submission` | Agent only. GET returns the current process `instance`. POST accepts the stack action plus `agent_instance` and a 32-character hexadecimal `submission_id`, used as the job ID. |
+
+To create a stack, send `create_only: true` to `/api/stacks/save`. An exact duplicate or a name that maps to the same Compose project as another stored stack on the server returns `409`. Existing colliding stacks include `project_conflict` in list and detail responses. Compose actions for these entries return `409` while their saved files remain accessible.
+
+The controller returns `503` before submitting a Compose action if the remote server is known to be offline. Its saved stack configuration remains available.
 
 Jobs include an optional `stage` with the current or last Compose subcommand, such as `pull` or `up` during redeploy. Older remote agents may omit this field. Jobs also include `id`, `status`, `remaining_ms`, and `extendable`. Action limits are 10 minutes for `up`/`pull`, 20 minutes for `redeploy`, and 3 minutes for other actions. Remote timeout extension requires agent `1.3.4` or newer; older agents use synchronous fallback without extension. See [stack editor and environment handling](user-guide.md#stack-editor-and-env).
 

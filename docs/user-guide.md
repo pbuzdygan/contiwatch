@@ -26,7 +26,7 @@ The stack editor stores `docker-compose.yml` and an optional `.env` independentl
 
 If the controller stops before a save completes, the next editor load, save, or Compose action restores the previous pair of files and any affected file history. An interrupted first save can be retried. Compose actions are blocked if recovery cannot finish.
 
-Contiwatch uses the same Compose project name when running actions and counting the project's containers. Stack names such as `Media` and `media` map to the same project on one configured server, so the second name cannot be created there. If both entries already exist, Contiwatch shows a project conflict and blocks Compose actions for both. You can still open and edit their saved files. The same project name can be used on separate servers.
+Contiwatch uses the same Compose project name when running actions and counting the project's containers. New stack rejects an exact duplicate and aliases such as `Media` and `media` on the same configured server. If both entries already exist, Contiwatch shows a project conflict and blocks Compose actions for both. You can still open and edit their saved files. The same project name can be used on separate servers. Renaming a server in Servers keeps its saved stacks and their Docker project names.
 
 The editor does not add or remove service-level `env_file` entries. Add `env_file: .env` to a service only when all values should also be injected into its container environment. It is not required for Compose interpolation. Removing `.env` is an explicit, confirmed editor action.
 
@@ -38,8 +38,11 @@ The editor's Compose up, Compose down, Redeploy, and Restart stack buttons all v
 
 - **Compose up** runs `docker compose up -d`, creating, starting, or recreating services as needed to apply the saved configuration.
 - **Compose down** runs `docker compose down`, stopping and removing the stack's containers and networks without requesting volume deletion.
+- **Remove stack** runs `docker compose rm -f -s` to stop and remove service containers, then deletes the files stored by Contiwatch if Compose succeeds. The Compose project network can remain.
 - **Redeploy** runs `docker compose pull` followed by `docker compose up -d`; it does not force recreation of unchanged containers.
 - **Restart stack** runs `docker compose restart` for existing containers. Restart does not apply changed service settings or environment variables to those containers; use Compose up or Redeploy to apply such changes.
+
+Saved stack files are available to edit and save while a remote server is offline. Compose actions become available again when Contiwatch sees the agent online.
 
 The stack editor opens with both file panels by default. Use the split icon in the toolbar to switch between both files and the last expanded file. The width icon in a file header expands that file or returns to the split view.
 

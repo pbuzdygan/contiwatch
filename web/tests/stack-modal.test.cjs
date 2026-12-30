@@ -9,6 +9,7 @@ const functions = [
   "showStackModalError", "clearStackModalError", "getComposeValue", "setComposeValue",
   "getEnvValue", "setEnvValue", "shouldSaveStackEnv", "setStackEditorView",
   "setStackModalLoading", "updateStackModalBusyState", "setStackModalOperation", "setStackApplyStatus", "updateStackApplyIcons", "refreshStackApplyStatus",
+  "isRemoteStackTargetOffline", "refreshStackTargetAvailability", "runScopedRefresh",
   "updateStackEnvDeleteButton", "refreshStackHistoryControls", "stackHistoryEnabled", "toggleStackHistory", "toggleEditorWrap", "setStackHistory", "loadPreviousStackFile", "openStackModal", "getStackModalValues",
   "stackJobStageLabel", "readStoredStackJobs", "writeStoredStackJobs", "rememberStackJob", "waitForStackJob", "getStackModalChangedFields", "closeStackModal", "saveStackFromModal", "runStackActionFromModal",
 ].map((name) => {
@@ -54,6 +55,7 @@ function fixture() {
     document: { activeElement: null },
     window: { matchMedia: () => ({ matches: false }), setTimeout: (fn) => fn(), confirm: () => assert.fail("Unexpected confirmation") },
     containersSelectedScope: "local:test", editingStackName: "", stackEditorView: "split", stackEditorLastFile: "compose",
+    cachedServerInfo: {}, AbortController,
     stackEnvExists: false, stackEnvDeletePending: false, stackEnvDeleteConfirming: false,
     stackModalLoading: false, stackModalSaving: false, stackModalLoadFailed: false, stackModalProjectConflict: "",
     stackModalActionInProgress: "", stackModalSavedValues: null, stackModalScope: "", stackFileApplyDetail: {}, stackHistoryDetail: {}, tooltipTarget: null,
@@ -489,6 +491,62 @@ test("A colliding stack can be edited but cannot run Compose", async () => {
   assert.equal(c.stackModalSave.disabled, false);
   c.runStackAction = () => assert.fail("Conflicting stack must not run Compose");
   await c.runStackActionFromModal("up");
+});
+
+test("New stack requires creation and switches to editing after a successful save", async () => {
+  const { context: c } = fixture();
+  await c.openStackModal();
+  c.stackNameInput.value = "media";
+  c.stackComposeInput.value = "services: {}";
+  const writes = [];
+  c.fetchJSON = async (url, options) => {
+    if (url === "/api/stacks/validate") return { valid: true };
+    const body = JSON.parse(options.body);
+    writes.push(body.create_only);
+    if (writes.length === 1) throw new Error("a stack with this name already exists on this server");
+    return { history: {} };
+  };
+  assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), false);
+  assert.equal(c.editingStackName, "");
+  c.stackNameInput.value = "new-media";
+  assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), true);
+  assert.equal(c.editingStackName, "new-media");
+  assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), true);
+  assert.deepEqual(writes, [true, true, false]);
+});
+
+test("An offline remote stack can be saved but cannot submit Compose", async () => {
+  const { context: c, requests } = fixture();
+  c.containersSelectedScope = "remote:test";
+  c.cachedServerInfo["remote:test"] = { status: "offline" };
+  await c.openStackModal("media");
+  assert.equal(c.stackModalComposeUp.disabled, true);
+  assert.equal(c.stackModalSave.disabled, false);
+  await c.runStackActionFromModal("up");
+  assert(!requests.includes("up"));
+  assert.equal(await c.saveStackFromModal({ closeOnSuccess: false }), true);
+  c.cachedServerInfo["remote:test"].status = "online";
+  c.refreshStackTargetAvailability();
+  assert.equal(c.stackModalComposeUp.disabled, false);
+});
+
+test("Selecting another server aborts the old list request and starts immediately", async () => {
+  const { context: c } = fixture();
+  const state = {};
+  const requests = [];
+  let releaseOld;
+  const load = (scope, signal) => {
+    requests.push({ scope, signal });
+    if (scope === "remote:offline") return new Promise((resolve) => { releaseOld = resolve; });
+  };
+  c.containersSelectedScope = "remote:offline";
+  const old = c.runScopedRefresh(state, load);
+  c.containersSelectedScope = "remote:online";
+  await c.runScopedRefresh(state, load);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].scope, "remote:online");
+  releaseOld();
+  await old;
 });
 
 test("Polling failures keep the job available for a later reconnect", async () => {

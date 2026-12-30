@@ -364,6 +364,10 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, ide
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if s.stackTargetOffline(payload) {
+		writeError(w, http.StatusServiceUnavailable, errStackTargetOffline)
+		return
+	}
 	if idempotent {
 		if payload.AgentInstance != s.stackJobs.instance || s.stackJobs.instance == "" {
 			writeError(w, http.StatusPreconditionFailed, errStackJobUnconfirmed)
@@ -388,7 +392,7 @@ func (s *Server) handleStackJobStart(w http.ResponseWriter, r *http.Request, ide
 		return
 	}
 	spec := stackJobSpec{
-		key:     stackProjectKey(payload.serverName, payload.Name),
+		key:     stackProjectKey(payload.storedServerName(), payload.Name),
 		name:    payload.Name,
 		action:  payload.Action,
 		scope:   payload.Scope,
@@ -513,14 +517,14 @@ func (s *Server) completeStackAction(payload parsedStackActionRequest) {
 		}
 	}
 	if payload.Action == "rm" {
-		if err := deleteStackDir(payload.serverName, payload.Name); err != nil {
+		if err := deleteStackDir(payload.storedServerName(), payload.Name); err != nil {
 			s.addLog("warn", fmt.Sprintf("stack %s remove cleanup failed: %s", payload.Name, err.Error()))
 		}
 	}
 }
 
 func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, payload parsedStackActionRequest, job *stackJob) error {
-	envFile, invalid, err := prepareEnvFileFromDisk(payload.serverName, payload.Name)
+	envFile, invalid, err := prepareEnvFileFromDisk(payload.storedServerName(), payload.Name)
 	if err != nil {
 		return err
 	}
@@ -530,7 +534,7 @@ func (s *Server) runLocalStackAction(ctx context.Context, cfg config.Config, pay
 	if len(invalid) > 0 {
 		s.addLog("warn", fmt.Sprintf("stack %s env invalid lines ignored: %s", payload.Name, strings.Join(invalid, ", ")))
 	}
-	return runComposeFromStorage(ctx, cfg, payload.serverName, payload.Name, payload.Action, envFile, job)
+	return runComposeFromStorage(ctx, cfg, payload, envFile, job)
 }
 
 // runRemoteStackJob starts the action as a job on the agent and polls it until

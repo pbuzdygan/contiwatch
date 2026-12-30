@@ -67,7 +67,7 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errors.New("server name required"))
 			return
 		}
-		result, err := s.listLocalImages(cfg, name)
+		result, err := s.listLocalImages(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, imagesResponse{Scope: "local:" + name, Error: err.Error(), Images: []dockerwatcher.ImageInfo{}})
 			return
@@ -86,7 +86,7 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if serverType == "local" {
-		result, err := s.listLocalImages(cfg, name)
+		result, err := s.listLocalImages(r.Context(), cfg, name)
 		if err != nil {
 			writeJSON(w, http.StatusOK, imagesResponse{Scope: scope, Error: err.Error(), Images: []dockerwatcher.ImageInfo{}})
 			return
@@ -94,7 +94,7 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, imagesResponse{Scope: scope, Images: result})
 		return
 	}
-	result, err := s.listRemoteImages(cfg, name)
+	result, err := s.listRemoteImages(r.Context(), cfg, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, imagesResponse{Scope: scope, Error: err.Error(), Images: []dockerwatcher.ImageInfo{}})
 		return
@@ -285,12 +285,12 @@ func (s *Server) handleImagesRemove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, imageRemoveResponse{ImageID: payload.ImageID, RemovedAt: time.Now().Format(time.RFC3339)})
 }
 
-func (s *Server) listLocalImages(cfg config.Config, name string) ([]dockerwatcher.ImageInfo, error) {
+func (s *Server) listLocalImages(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.ImageInfo, error) {
 	local, ok := findLocalServer(cfg.LocalServers, name)
 	if !ok {
 		return nil, errors.New("local server not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	watcher, err := dockerwatcher.NewWithHost(dockerHostFromSocket(local.Socket))
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *Server) listLocalImages(cfg config.Config, name string) ([]dockerwatche
 	return watcher.ListImages(ctx)
 }
 
-func (s *Server) listRemoteImages(cfg config.Config, name string) ([]dockerwatcher.ImageInfo, error) {
+func (s *Server) listRemoteImages(ctx context.Context, cfg config.Config, name string) ([]dockerwatcher.ImageInfo, error) {
 	remote, ok := findRemoteServer(cfg.RemoteServers, name)
 	if !ok {
 		return nil, errors.New("remote server not found")
@@ -309,7 +309,7 @@ func (s *Server) listRemoteImages(cfg config.Config, name string) ([]dockerwatch
 		return nil, errors.New("remote url missing")
 	}
 	endpoint := strings.TrimSuffix(remote.URL, "/") + "/api/images"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

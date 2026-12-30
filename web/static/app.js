@@ -342,14 +342,14 @@ let containersSortMode = "name:asc";
 let stacksSortMode = "name:asc";
 let imagesSortMode = "repository:asc";
 let containersRefreshTimer = null;
-const containersRefreshState = { inFlight: false };
+const containersRefreshState = {};
 let containersTableResourcesData = new Map();
 let containersTableResourcesUpdateInProgress = false;
 let containersTableResourcesRequestId = 0;
 let containersTableResourcesScope = "";
 let stacksRefreshTimer = null;
-const stacksRefreshState = { inFlight: false };
-const imagesRefreshState = { inFlight: false };
+const stacksRefreshState = {};
+const imagesRefreshState = {};
 let containersCache = new Map();
 let containersKillConfirming = new Set();
 let containersRemoveConfirming = new Set();
@@ -364,17 +364,15 @@ let imagesPullAutoCloseTimer = null;
 let imagesPullAutoCloseRemainingSec = 0;
 let imagesPullLastRef = "";
 let volumesSortMode = "name:asc";
-const volumesRefreshState = { inFlight: false };
+const volumesRefreshState = {};
 let volumesCache = [];
 let volumesActionConfirming = new Set();
 let currentVolumeDetails = null;
 let currentVolumeUsedBy = null;
 let networksSortMode = "name:asc";
-const networksRefreshState = { inFlight: false };
+const networksRefreshState = {};
 let networksCache = [];
 let networksActionConfirming = new Set();
-let networksRefreshRequestId = 0;
-let networksRefreshAbort = null;
 let networkDetailsRequestId = 0;
 let networkDetailsAbort = null;
 let networkDetailsSortMode = "name:asc";
@@ -1030,6 +1028,13 @@ function clearRemoteModalError() {
   remoteModalErrorEl.classList.add("hidden");
 }
 
+function followRenamedServer(type, previousName, name) {
+  if (previousName && previousName !== name && containersSelectedScope === `${type}:${previousName}`) {
+    containersSelectedScope = `${type}:${name}`;
+    clearContainersViewForServerSwitch();
+  }
+}
+
 function isValidStackName(name) {
   return /^[A-Za-z0-9_-]+$/.test(String(name || "").trim());
 }
@@ -1197,6 +1202,7 @@ function setStackModalLoading(loading) {
 
 function updateStackModalBusyState() {
   const isBusy = stackModalLoading || stackModalSaving || Boolean(stackModalActionInProgress);
+  const offline = isRemoteStackTargetOffline(stackModalScope);
   [stackModalSave, stackModalSaveIcon]
     .filter(Boolean)
     .forEach((button) => { button.disabled = isBusy || stackModalLoadFailed; });
@@ -1217,7 +1223,7 @@ function updateStackModalBusyState() {
     [stackModalRestart, "restart"],
   ].forEach(([button, action]) => {
     if (!button) return;
-    button.disabled = isBusy || stackModalLoadFailed || Boolean(stackModalProjectConflict);
+    button.disabled = isBusy || stackModalLoadFailed || Boolean(stackModalProjectConflict) || offline;
     const active = stackModalActionInProgress === action;
     button.classList.toggle("is-pulsing", active);
     button.setAttribute("aria-busy", active ? "true" : "false");
@@ -1231,6 +1237,22 @@ function setStackModalOperation(action, message, variant = "") {
   const text = String(message || "").trim();
   stackModalOperationEl.textContent = text;
   stackModalOperationEl.className = `stack-modal-operation${variant ? ` is-${variant}` : ""}${text ? "" : " hidden"}`;
+}
+
+function isRemoteStackTargetOffline(scope) {
+  return scope.startsWith("remote:") && cachedServerInfo[scope]?.status === "offline";
+}
+
+function refreshStackTargetAvailability() {
+  if (!stackModal || stackModal.classList.contains("hidden")) return;
+  updateStackModalBusyState();
+  if (stackModalLoading || stackModalLoadFailed || stackModalProjectConflict || stackModalActionInProgress) return;
+  const message = "Server is offline. Compose actions are unavailable.";
+  if (isRemoteStackTargetOffline(stackModalScope)) {
+    setStackModalOperation("", message, "warning");
+  } else if (stackModalOperationEl?.textContent === message) {
+    setStackModalOperation("", "");
+  }
 }
 
 function setStackApplyStatus(detail = {}) {
@@ -1458,9 +1480,11 @@ async function openStackModal(name = "") {
       return;
     } finally {
       setStackModalLoading(false);
+      refreshStackTargetAvailability();
     }
   } else if (stackNameInput) {
     stackNameInput.focus();
+    refreshStackTargetAvailability();
   }
 }
 
@@ -1512,7 +1536,8 @@ function closeStackModal({ discardChanges = false } = {}) {
 
 async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {}) {
   if (stackModalLoading || stackModalSaving || stackModalLoadFailed) return false;
-  const scope = containersSelectedScope;
+  const scope = stackModalScope;
+  const createOnly = !editingStackName;
   if (!scope) {
     showToast("Select server first.");
     return false;
@@ -1557,11 +1582,17 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        scope, name, compose_yaml: composeYml, env, use_env: useEnv,
+        scope, name, compose_yaml: composeYml, env, use_env: useEnv, create_only: createOnly,
         keep_previous_compose: stackHistoryEnabled(stackKeepCompose),
         keep_previous_env: stackHistoryEnabled(stackKeepEnv),
       }),
     });
+    if (createOnly) {
+      editingStackName = name;
+      if (stackModalTitle) stackModalTitle.textContent = `Edit stack: ${name}`;
+      stackNameRow?.classList.add("hidden");
+      if (stackNameInput) stackNameInput.value = name;
+    }
     if (saved?.history) setStackHistory(saved);
     stackEnvExists = useEnv;
     if (stackEnvDeletePending) setEnvValue("");
@@ -1591,9 +1622,13 @@ async function saveStackFromModal({ closeOnSuccess, notifyOnSuccess = true } = {
 
 async function runStackActionFromModal(action) {
   if (stackModalLoading || stackModalSaving || stackModalLoadFailed || stackModalActionInProgress || stackModalProjectConflict) return;
-  const scope = containersSelectedScope;
+  const scope = stackModalScope;
   if (!scope) {
     showToast("Select server first.");
+    return;
+  }
+  if (isRemoteStackTargetOffline(scope)) {
+    setStackModalOperation("", "Server is offline. Compose action was not submitted.", "warning");
     return;
   }
   const name = editingStackName || (stackNameInput ? stackNameInput.value.trim() : "");
@@ -1629,7 +1664,7 @@ async function runStackActionFromModal(action) {
     }
     lastStage = stackJobStageLabel(job);
     setStackModalOperation(action, lastStage || progressLabels[action] || "Running stack action…", "progress");
-  });
+  }, scope);
   if (completed) {
     setStackModalOperation("", successLabels[action] || "Stack action completed.", "success");
   } else if (unconfirmed) {
@@ -3078,6 +3113,7 @@ function mergeServerInfoSnapshot(list) {
       cachedServerInfo[key] = item;
     }
   });
+  refreshStackTargetAvailability();
 }
 
 function normalizeQuery(value) {
@@ -4146,7 +4182,8 @@ function updateContainersSortUI() {
 }
 
 function getScopeInfo(scope) {
-  const [type, name] = String(scope || "").split(":");
+  const [type, ...parts] = String(scope || "").split(":");
+  const name = parts.join(":");
   if (!type || !name) return null;
   const server = type === "local"
     ? cachedLocals.find((item) => item.name === name)
@@ -4163,23 +4200,17 @@ function isSelectedScope(scope) {
   return scope === containersSelectedScope;
 }
 
-/**
- * Runs a refresh bound to the currently selected server without overlapping
- * requests of the same kind. Responses for a server that is no longer selected
- * are ignored by the task, and a follow-up run is started when the selection
- * changed mid-flight, so the view never stays on the previous server's data.
- */
-async function runScopedRefresh(state, rerun, task) {
-  if (state.inFlight) return;
-  state.inFlight = true;
+async function runScopedRefresh(state, task) {
   const scope = containersSelectedScope;
+  if (state.request?.scope === scope) return;
+  state.request?.controller.abort();
+  const controller = new AbortController();
+  const request = { scope, controller };
+  state.request = request;
   try {
-    await task(scope);
+    await task(scope, controller.signal);
   } finally {
-    state.inFlight = false;
-    if (!isSelectedScope(scope)) {
-      rerun().catch(() => {});
-    }
+    if (state.request === request) state.request = null;
   }
 }
 
@@ -4493,10 +4524,8 @@ function setContainersViewMode(mode) {
     setMobileContainerPickerOpen(next, !hasSelection);
   }
   if (next !== "networks") {
-    if (networksRefreshAbort) {
-      networksRefreshAbort.abort();
-      networksRefreshAbort = null;
-    }
+    networksRefreshState.request?.controller.abort();
+    networksRefreshState.request = null;
     if (networkDetailsAbort) {
       networkDetailsAbort.abort();
       networkDetailsAbort = null;
@@ -5743,6 +5772,10 @@ function updateContainersServerOptions() {
  * slow response never leaves the old list (or its search filter) on screen.
  */
 function clearContainersViewForServerSwitch() {
+  for (const state of [containersRefreshState, stacksRefreshState, imagesRefreshState, networksRefreshState, volumesRefreshState]) {
+    state.request?.controller.abort();
+    state.request = null;
+  }
   const loading = "Loading…";
   if (containersViewMode === "stacks") {
     clearStacksTable(loading);
@@ -6096,10 +6129,10 @@ function renderContainers(list, scope) {
 
 async function refreshContainers(options = {}) {
   if (!containersTableBody) return;
-  await runScopedRefresh(containersRefreshState, () => refreshContainers(options), (scope) => loadContainers(scope));
+  await runScopedRefresh(containersRefreshState, loadContainers);
 }
 
-async function loadContainers(scope) {
+async function loadContainers(scope, signal) {
   if (!scope) {
     clearContainersTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -6107,8 +6140,8 @@ async function loadContainers(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/containers?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/containers?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load containers.";
       clearContainersTable("No containers data available.");
@@ -6126,7 +6159,7 @@ async function loadContainers(scope) {
     }
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearContainersTable("No containers data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -6280,6 +6313,7 @@ function clearStacksTable(message) {
 }
 
 function formatStackContainers(stack) {
+  if (stack.status === "unknown") return "—";
   const total = Number(stack.containers_total || 0);
   const running = Number(stack.containers_running || 0);
   return total > 0 ? `${running}/${total}` : "0";
@@ -6527,10 +6561,10 @@ function renderStacks(list) {
 
 async function refreshStacks(options = {}) {
   if (!stacksTableBody) return;
-  await runScopedRefresh(stacksRefreshState, () => refreshStacks(options), (scope) => loadStacks(scope));
+  await runScopedRefresh(stacksRefreshState, loadStacks);
 }
 
-async function loadStacks(scope) {
+async function loadStacks(scope, signal) {
   if (!scope) {
     clearStacksTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -6538,8 +6572,8 @@ async function loadStacks(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/stacks?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/stacks?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     const list = payload && Array.isArray(payload.stacks) ? payload.stacks : [];
     if (payload && payload.error) {
       renderStacks(list);
@@ -6554,7 +6588,7 @@ async function loadStacks(scope) {
     renderStacks(list);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearStacksTable("No stacks data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -6919,10 +6953,10 @@ function renderImages(list) {
 
 async function refreshImages(options = {}) {
   if (!imagesTableBody) return;
-  await runScopedRefresh(imagesRefreshState, () => refreshImages(options), (scope) => loadImages(scope));
+  await runScopedRefresh(imagesRefreshState, loadImages);
 }
 
-async function loadImages(scope) {
+async function loadImages(scope, signal) {
   if (!scope) {
     clearImagesTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -6930,8 +6964,8 @@ async function loadImages(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/images?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/images?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load images.";
       clearImagesTable("No images data available.");
@@ -6942,7 +6976,7 @@ async function loadImages(scope) {
     renderImages(list, scope);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearImagesTable("No images data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -7156,25 +7190,19 @@ function renderNetworks(list) {
 
 async function refreshNetworks(options = {}) {
   if (!networksTableBody) return;
-  await runScopedRefresh(networksRefreshState, () => refreshNetworks(options), (scope) => loadNetworks(scope));
+  await runScopedRefresh(networksRefreshState, loadNetworks);
 }
 
-async function loadNetworks(scope) {
+async function loadNetworks(scope, signal) {
   if (!scope) {
     clearNetworksTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
     return;
   }
   updateContainersStatus(scope, "");
-  if (networksRefreshAbort) {
-    networksRefreshAbort.abort();
-  }
-  const requestId = (networksRefreshRequestId += 1);
-  const controller = new AbortController();
-  networksRefreshAbort = controller;
   try {
-    const payload = await fetchJSON(`/api/networks?scope=${encodeURIComponent(scope)}`, { signal: controller.signal });
-    if (requestId !== networksRefreshRequestId || !isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/networks?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load networks.";
       clearNetworksTable("No networks data available.");
@@ -7186,7 +7214,7 @@ async function loadNetworks(scope) {
     updateContainersStatus(scope, "");
   } catch (err) {
     if (err && err.name === "AbortError") return;
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearNetworksTable("No networks data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -7933,10 +7961,10 @@ function renderVolumes(list) {
 
 async function refreshVolumes(options = {}) {
   if (!volumesTableBody) return;
-  await runScopedRefresh(volumesRefreshState, () => refreshVolumes(options), (scope) => loadVolumes(scope));
+  await runScopedRefresh(volumesRefreshState, loadVolumes);
 }
 
-async function loadVolumes(scope) {
+async function loadVolumes(scope, signal) {
   if (!scope) {
     clearVolumesTable("No servers configured. Add one in Servers.");
     updateContainersStatus("", "");
@@ -7944,8 +7972,8 @@ async function loadVolumes(scope) {
   }
   updateContainersStatus(scope, "");
   try {
-    const payload = await fetchJSON(`/api/volumes?scope=${encodeURIComponent(scope)}`);
-    if (!isSelectedScope(scope)) return;
+    const payload = await fetchJSON(`/api/volumes?scope=${encodeURIComponent(scope)}`, { signal });
+    if (signal.aborted || !isSelectedScope(scope)) return;
     if (!payload || payload.error) {
       const errorMessage = payload && payload.error ? payload.error : "Unable to load volumes.";
       clearVolumesTable("No volumes data available.");
@@ -7956,7 +7984,7 @@ async function loadVolumes(scope) {
     renderVolumes(list);
     updateContainersStatus(scope, "");
   } catch (err) {
-    if (!isSelectedScope(scope)) return;
+    if (signal.aborted || !isSelectedScope(scope)) return;
     clearVolumesTable("No volumes data available.");
     updateContainersStatus(scope, err.message);
   }
@@ -8187,11 +8215,14 @@ async function runImageRemove() {
   }
 }
 
-async function runStackAction(name, action, onProgress) {
+async function runStackAction(name, action, onProgress, scope = containersSelectedScope) {
   if (!name || !action) return false;
-  const scope = containersSelectedScope;
   if (!scope) {
     showToast("Select server first.");
+    return false;
+  }
+  if (isRemoteStackTargetOffline(scope)) {
+    notify({ type: "warning", message: "Server is offline. Compose action was not submitted." });
     return false;
   }
   const optimisticByAction = {
@@ -8662,6 +8693,7 @@ function dispatchServerStreamEvent(frame) {
         const existing = cachedServerInfo[key];
         if (shouldReplaceServerInfo(existing, info)) {
           cachedServerInfo[key] = info;
+          if (key === stackModalScope) refreshStackTargetAvailability();
         }
         renderServers(cachedLocals, cachedRemotes);
         if (currentView === "status") {
@@ -10037,6 +10069,7 @@ if (remoteModalSave) {
         name: remoteModalNameInput ? remoteModalNameInput.value.trim() : "",
         socket: remoteModalHostInput ? remoteModalHostInput.value.trim() : "/var/run/docker.sock",
         public_ip: remoteModalPublicIPInput ? remoteModalPublicIPInput.value.trim() : "",
+        original_name: editingLocalServer?.name || "",
       };
       if (editingLocalServer && editingLocalServer.maintenance) {
         payload.maintenance = true;
@@ -10047,6 +10080,7 @@ if (remoteModalSave) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        followRenamedServer("local", payload.original_name, payload.name);
         closeRemoteModal();
         await refreshServers();
         await refreshStatus();
@@ -10064,6 +10098,7 @@ if (remoteModalSave) {
       ),
       token: remoteModalTokenInput ? remoteModalTokenInput.value.trim() : "",
       public_ip: remoteModalPublicIPInput ? remoteModalPublicIPInput.value.trim() : "",
+      original_name: editingRemoteServer?.name || "",
     };
     if (editingRemoteServer && editingRemoteServer.maintenance) {
       payload.maintenance = true;
@@ -10074,6 +10109,7 @@ if (remoteModalSave) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      followRenamedServer("remote", payload.original_name, payload.name);
       closeRemoteModal();
       await refreshServers();
       await refreshStatus();

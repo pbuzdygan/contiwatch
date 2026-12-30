@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -312,7 +313,11 @@ func TestPreparedRemoteStackActionKeepsInputsAcrossSave(t *testing.T) {
 }
 
 func TestLocalStackActionReservesOnlyItsStackFiles(t *testing.T) {
-	s := &Server{}
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store}
 	payload := parsedStackActionRequest{
 		serverType: "local", serverName: "test",
 		stackActionRequest: stackActionRequest{Name: "app", Action: "redeploy"},

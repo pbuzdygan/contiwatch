@@ -64,7 +64,7 @@ Keep scans read-only. Report the operation stage and outcome in Updates, Discord
 
 **Agent self-update.** Defer self-update while an agent is running a Compose action. Reject new actions until the helper exits or the agent restarts. Apply the same exclusion to synchronous and background actions.
 
-**Compose project names.** Match container labels using the project name passed to Compose and reject new stored names that map to the same project on one configured server. Existing aliases remain readable and block Compose actions. Stable identities across server renames or multiple entries pointing to the same Docker daemon remain separate work.
+**Compose project names and server renames.** Match container labels using the project name passed to Compose and reject duplicate or colliding names when creating a stack. Existing aliases remain readable and block Compose actions. Keep stack storage and remote job recovery attached to the server when its display name changes. Detecting multiple configured entries that point to the same Docker daemon remains separate work.
 
 **Interrupted stack saves.** Save a private rollback record before replacing the Compose and optional `.env` files. Restore the previous pair and file history before the next editor load, save, or stack action.
 
@@ -84,7 +84,7 @@ Build the update queue, drift view, scoped history, fleet freshness and Discord 
 
 ## Decisions to resolve when implementation starts
 
-- **Target identity and compatibility.** Decide how to identify a node and its managed Compose project across rename or agent restart. Test migration against existing stack directories and Docker labels. Preserve current agent authentication and contract shapes through additive rollout.
+- **Target identity and compatibility.** Decide how to identify a Docker daemon exposed through multiple configured endpoints. Preserve current agent authentication and contract shapes through additive rollout.
 - **Scope of supported Compose projects.** Start with the two managed files. Define the behavior of includes, build contexts, service env files and relative bind mounts on a remote agent before supporting those inputs.
 - **Security and data handling.** Review the trust boundary before adding credentials, external triggers or backup exports. Keep diagnostics and operational history free of env values and credentials, protect stored revisions, and test access using the existing PIN and agent boundaries. [Security guide](../../docs/security.md) · [Configuration and secret updates](../../docs/configuration.md#secret-reads-and-updates)
 - **Release verification.** Use isolated Docker and agent fixtures across supported Engine/API versions and at least one legacy agent with no new capabilities. For applicable changes run targeted tests, `go test ./...`, `go vet ./...`, and the documented UI checks. Follow the [Docker SDK compatibility plan](docker-sdk-migration.md) and [verification guide](../../docs/testing.md).

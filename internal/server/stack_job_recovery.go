@@ -19,6 +19,7 @@ type remoteStackJobRecord struct {
 	ID         string
 	AgentID    string
 	Server     string
+	StorageKey string `json:",omitempty"`
 	Name       string
 	Action     string
 	Target     [sha256.Size]byte
@@ -56,7 +57,8 @@ func (s *Server) rememberRemoteStackJob(job *stackJob, payload parsedStackAction
 	}
 	record := remoteStackJobRecord{
 		ID: job.id, AgentID: agentID, Server: payload.serverName, Name: payload.Name,
-		Action: payload.Action, StartedAt: job.startedAt, Status: stackJobRunning,
+		StorageKey: payload.storedServerName(),
+		Action:     payload.Action, StartedAt: job.startedAt, Status: stackJobRunning,
 		Target: sha256.Sum256([]byte(payload.remote.URL)), Digests: payload.applyDigests,
 	}
 	if err := s.writeRemoteStackRecord(record); err != nil {
@@ -133,7 +135,7 @@ func (s *Server) restoreRemoteStackJobs(cfg config.Config) {
 		var record remoteStackJobRecord
 		if err != nil || json.Unmarshal(data, &record) != nil || record.ID != id ||
 			len(record.AgentID) == 0 || len(record.AgentID) > 256 ||
-			validateStackSegment(record.Server, "server") != nil ||
+			record.Server == "" ||
 			validateStackSegment(record.Name, "stack") != nil || !isValidStackAction(record.Action) {
 			continue
 		}
@@ -176,8 +178,18 @@ func (s *Server) restoreFinishedRemoteStackJob(record remoteStackJobRecord) {
 }
 
 func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteStackJobRecord) {
-	remote, ok := findRemoteServer(cfg.RemoteServers, record.Server)
-	if !ok || sha256.Sum256([]byte(remote.URL)) != record.Target {
+	storageKey := record.StorageKey
+	if storageKey == "" {
+		storageKey = record.Server
+	}
+	var remote config.RemoteServer
+	for _, candidate := range cfg.RemoteServers {
+		if stackStorageKey(cfg, candidate.Name) == storageKey {
+			remote = candidate
+			break
+		}
+	}
+	if remote.Name == "" || validateStackSegment(storageKey, "server") != nil || sha256.Sum256([]byte(remote.URL)) != record.Target {
 		record.Status = stackJobUnconfirmed
 		record.FinishedAt = time.Now()
 		if err := s.writeRemoteStackRecord(record); err != nil {
@@ -188,14 +200,14 @@ func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteSt
 		return
 	}
 
-	key := stackProjectKey(record.Server, record.Name)
+	key := stackProjectKey(storageKey, record.Name)
 	if _, busy := s.stackActionsInUse.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
 	releaseFiles := func() {}
 	if record.Action == "rm" {
 		var err error
-		releaseFiles, err = s.reserveStackFiles(record.Server, record.Name)
+		releaseFiles, err = s.reserveStackFiles(storageKey, record.Name)
 		if err != nil {
 			s.stackActionsInUse.Delete(key)
 			return
@@ -205,12 +217,13 @@ func (s *Server) restoreRunningRemoteStackJob(cfg config.Config, record remoteSt
 		releaseFiles()
 		s.stackActionsInUse.Delete(key)
 	}
-	scope := "remote:" + record.Server
+	scope := "remote:" + remote.Name
+	record.Server, record.StorageKey = remote.Name, storageKey
 	spec := stackJobSpec{key: key, scope: scope, name: record.Name,
 		action: record.Action, timeout: remoteStackActionTimeout(record.Action)}
 	payload := parsedStackActionRequest{
 		stackActionRequest: stackActionRequest{Name: record.Name, Action: record.Action, Scope: scope},
-		serverName:         record.Server, serverType: "remote", remote: remote, applyDigests: record.Digests,
+		serverName:         remote.Name, storageKey: storageKey, serverType: "remote", remote: remote, applyDigests: record.Digests,
 	}
 	_, err := s.stackJobs.startWithID(record.ID, record.StartedAt, spec, func(ctx context.Context, job *stackJob) error {
 		defer release()
